@@ -64,6 +64,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     let onDrawingChanged: (PKDrawing) -> Void
     let onOverlaysChanged: (NoteOverlayData) -> Void
     let onCanvasTappedForText: (CGPoint) -> Void
+    let onImageCopied: (UIImage) -> Void
     let onRegionCaptured: (UIImage) -> Void
 
     func makeUIViewController(context: Context) -> NoteCanvasViewController {
@@ -71,6 +72,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
         vc.onDrawingChanged = onDrawingChanged
         vc.onOverlaysChanged = onOverlaysChanged
         vc.onCanvasTappedForText = onCanvasTappedForText
+        vc.onImageCopied = onImageCopied
         vc.onRegionCaptured = onRegionCaptured
         vc.loadImageClosure = loadImage
         vc.onUndoStateChanged = { [weak controller] canUndo, canRedo in
@@ -103,6 +105,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
         uiViewController.onDrawingChanged = onDrawingChanged
         uiViewController.onOverlaysChanged = onOverlaysChanged
         uiViewController.onCanvasTappedForText = onCanvasTappedForText
+        uiViewController.onImageCopied = onImageCopied
         uiViewController.onRegionCaptured = onRegionCaptured
         uiViewController.loadImageClosure = loadImage
         uiViewController.configure(
@@ -149,6 +152,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     var onDrawingChanged: ((PKDrawing) -> Void)?
     var onOverlaysChanged: ((NoteOverlayData) -> Void)?
     var onCanvasTappedForText: ((CGPoint) -> Void)?
+    var onImageCopied: ((UIImage) -> Void)?
     var onRegionCaptured: ((UIImage) -> Void)?
     var onUndoStateChanged: ((Bool, Bool) -> Void)?
     var loadImageClosure: ((String) -> UIImage?)?
@@ -311,9 +315,10 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
             highlighterWidth: highlighterWidth
         )
 
-        let isSnip = (toolMode == .snipAI)
+        let isSnip = (toolMode == .snipAI || toolMode == .copyImage)
         snipOverlayView.isHidden = !isSnip
         if isSnip {
+            snipOverlayView.configureStyle(isAI: toolMode == .snipAI)
             snipOverlayView.resetSelection()
         }
     }
@@ -357,7 +362,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
             if !isSystemToolPickerShown {
                 canvasView.tool = PKLassoTool()
             }
-        case .hand, .text, .snipAI:
+        case .hand, .text, .copyImage, .snipAI:
             isDrawingTool = false
         }
 
@@ -554,7 +559,11 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         }
 
         UIPasteboard.general.image = image
-        onRegionCaptured?(image)
+        if currentToolMode == .copyImage {
+            onImageCopied?(image)
+        } else {
+            onRegionCaptured?(image)
+        }
     }
 
     // MARK: - Actions
@@ -802,6 +811,7 @@ final class SnipOverlayView: UIView {
 
     private var startPoint: CGPoint?
     private var currentRect: CGRect = .zero
+    private var accentUIColor: UIColor = .systemPurple
     private let hintLabel: UILabel = {
         let label = UILabel()
         label.text = "  Kéo Apple Pencil hoặc ngón tay để khoanh vùng copy & hỏi AI  "
@@ -814,6 +824,19 @@ final class SnipOverlayView: UIView {
         label.translatesAutoresizingMaskIntoConstraints = false
         return label
     }()
+
+    func configureStyle(isAI: Bool) {
+        if isAI {
+            accentUIColor = .systemPurple
+            hintLabel.text = "  Kéo Apple Pencil để khoanh vùng hỏi AI  "
+            hintLabel.backgroundColor = UIColor.systemPurple.withAlphaComponent(0.92)
+        } else {
+            accentUIColor = .systemBlue
+            hintLabel.text = "  Bút sao chép ảnh: kéo Apple Pencil khoanh vùng cần cắt & copy  "
+            hintLabel.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.92)
+        }
+        setNeedsDisplay()
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -876,7 +899,7 @@ final class SnipOverlayView: UIView {
         guard currentRect.width > 1, currentRect.height > 1 else { return }
         ctx.clear(currentRect)
 
-        ctx.setStrokeColor(UIColor.systemPurple.cgColor)
+        ctx.setStrokeColor(accentUIColor.cgColor)
         ctx.setLineWidth(2.2)
         ctx.setLineDash(phase: 0, lengths: [6, 4])
         ctx.stroke(currentRect)

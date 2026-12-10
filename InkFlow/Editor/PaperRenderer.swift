@@ -55,37 +55,88 @@ enum PageLayoutMetrics {
         context.fill(rect)
 
         let lineColor = paperColor.lineUIColor.cgColor
+        let strongLineColor = paperColor.isDark
+            ? UIColor(white: 1.0, alpha: 0.32).cgColor
+            : UIColor(red: 0.55, green: 0.64, blue: 0.78, alpha: 0.85).cgColor
         let marginLineColor = paperColor.isDark
             ? UIColor(red: 0.95, green: 0.45, blue: 0.45, alpha: 0.35).cgColor
             : UIColor(red: 0.95, green: 0.55, blue: 0.55, alpha: 0.55).cgColor
+        let labelUIColor: UIColor = paperColor.isDark
+            ? UIColor(white: 1.0, alpha: 0.48)
+            : UIColor(red: 0.38, green: 0.45, blue: 0.56, alpha: 0.85)
+
+        func drawHorizontalLines(spacing: CGFloat, top: CGFloat, bottom: CGFloat, left: CGFloat, right: CGFloat) {
+            context.setStrokeColor(lineColor)
+            context.setLineWidth(0.9)
+            var y = rect.minY + top
+            while y < rect.maxY - bottom {
+                context.move(to: CGPoint(x: rect.minX + left, y: y))
+                context.addLine(to: CGPoint(x: rect.maxX - right, y: y))
+                y += spacing
+            }
+            context.strokePath()
+        }
+
+        func drawLabel(_ text: String, at point: CGPoint, size: CGFloat = 11, weight: UIFont.Weight = .semibold) {
+            UIGraphicsPushContext(context)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: size, weight: weight),
+                .foregroundColor: labelUIColor
+            ]
+            (text as NSString).draw(at: point, withAttributes: attrs)
+            UIGraphicsPopContext()
+        }
 
         switch template {
         case .blank:
             break
 
         case .lined:
-            let spacing: CGFloat = 34
-            let topOffset: CGFloat = 76
-            context.setStrokeColor(lineColor)
-            context.setLineWidth(0.9)
-            var y = rect.minY + topOffset
-            while y < rect.maxY - 24 {
-                context.move(to: CGPoint(x: rect.minX + 24, y: y))
-                context.addLine(to: CGPoint(x: rect.maxX - 24, y: y))
-                y += spacing
-            }
-            context.strokePath()
-
+            drawHorizontalLines(spacing: 34, top: 76, bottom: 24, left: 24, right: 24)
             context.setStrokeColor(marginLineColor)
             context.setLineWidth(1.0)
             context.move(to: CGPoint(x: rect.minX + 76, y: rect.minY))
             context.addLine(to: CGPoint(x: rect.minX + 76, y: rect.maxY))
             context.strokePath()
 
+        case .narrowLined:
+            drawHorizontalLines(spacing: 25, top: 68, bottom: 24, left: 24, right: 24)
+            context.setStrokeColor(marginLineColor)
+            context.setLineWidth(1.0)
+            context.move(to: CGPoint(x: rect.minX + 70, y: rect.minY))
+            context.addLine(to: CGPoint(x: rect.minX + 70, y: rect.maxY))
+            context.strokePath()
+
+        case .wideLined:
+            drawHorizontalLines(spacing: 44, top: 84, bottom: 28, left: 24, right: 24)
+            context.setStrokeColor(marginLineColor)
+            context.setLineWidth(1.0)
+            context.move(to: CGPoint(x: rect.minX + 80, y: rect.minY))
+            context.addLine(to: CGPoint(x: rect.minX + 80, y: rect.maxY))
+            context.strokePath()
+
         case .grid:
             let step: CGFloat = 28
             context.setStrokeColor(lineColor)
             context.setLineWidth(0.75)
+            var x = rect.minX + step
+            while x < rect.maxX {
+                context.move(to: CGPoint(x: x, y: rect.minY))
+                context.addLine(to: CGPoint(x: x, y: rect.maxY))
+                x += step
+            }
+            var y = rect.minY + step
+            while y < rect.maxY {
+                context.move(to: CGPoint(x: rect.minX, y: y))
+                context.addLine(to: CGPoint(x: rect.maxX, y: y))
+                y += step
+            }
+            context.strokePath()
+
+        case .smallGrid:
+            let step: CGFloat = 18
+            context.setStrokeColor(lineColor)
+            context.setLineWidth(0.6)
             var x = rect.minX + step
             while x < rect.maxX {
                 context.move(to: CGPoint(x: x, y: rect.minY))
@@ -121,6 +172,124 @@ enum PageLayoutMetrics {
                     x += step
                 }
                 y += step
+            }
+
+        case .cornell:
+            let headerY = rect.minY + rect.height * 0.10
+            let summaryY = rect.minY + rect.height * 0.81
+            let cueX = rect.minX + rect.width * 0.28
+
+            // Ruled lines inside main note area & summary area
+            drawHorizontalLines(
+                spacing: max(20, rect.height * 0.028),
+                top: rect.height * 0.135,
+                bottom: rect.height * 0.20,
+                left: rect.width * 0.30,
+                right: 24
+            )
+            drawHorizontalLines(
+                spacing: max(20, rect.height * 0.028),
+                top: rect.height * 0.85,
+                bottom: 24,
+                left: 24,
+                right: 24
+            )
+
+            // Cornell structural dividers
+            context.setStrokeColor(strongLineColor)
+            context.setLineWidth(1.6)
+            context.move(to: CGPoint(x: rect.minX + 20, y: headerY))
+            context.addLine(to: CGPoint(x: rect.maxX - 20, y: headerY))
+            context.move(to: CGPoint(x: rect.minX + 20, y: summaryY))
+            context.addLine(to: CGPoint(x: rect.maxX - 20, y: summaryY))
+            context.move(to: CGPoint(x: cueX, y: headerY))
+            context.addLine(to: CGPoint(x: cueX, y: summaryY))
+            context.strokePath()
+
+            if rect.width >= 400 {
+                drawLabel("CHỦ ĐỀ / NGÀY", at: CGPoint(x: rect.minX + 26, y: rect.minY + 24))
+                drawLabel("TỪ KHÓA / CÂU HỎI", at: CGPoint(x: rect.minX + 26, y: headerY + 12))
+                drawLabel("NỘI DUNG GHI CHÉP", at: CGPoint(x: cueX + 16, y: headerY + 12))
+                drawLabel("TÓM TẮT (SUMMARY)", at: CGPoint(x: rect.minX + 26, y: summaryY + 12))
+            }
+
+        case .twoColumn:
+            let midX = rect.midX
+            let headerY = rect.minY + 64
+            drawHorizontalLines(spacing: 32, top: 96, bottom: 24, left: 24, right: 24)
+            context.setStrokeColor(strongLineColor)
+            context.setLineWidth(1.5)
+            context.move(to: CGPoint(x: rect.minX + 24, y: headerY))
+            context.addLine(to: CGPoint(x: rect.maxX - 24, y: headerY))
+            context.move(to: CGPoint(x: midX, y: rect.minY + 24))
+            context.addLine(to: CGPoint(x: midX, y: rect.maxY - 24))
+            context.strokePath()
+
+        case .checklist:
+            let spacing: CGFloat = 38
+            let topOffset: CGFloat = 76
+            let boxSize: CGFloat = 15
+            var y = rect.minY + topOffset
+            context.setStrokeColor(lineColor)
+            context.setLineWidth(1.0)
+            while y < rect.maxY - 28 {
+                let boxRect = CGRect(x: rect.minX + 32, y: y - boxSize + 2, width: boxSize, height: boxSize)
+                context.stroke(boxRect)
+                context.move(to: CGPoint(x: rect.minX + 58, y: y + 2))
+                context.addLine(to: CGPoint(x: rect.maxX - 28, y: y + 2))
+                y += spacing
+            }
+            context.strokePath()
+            if rect.width >= 400 {
+                drawLabel("DANH SÁCH VIỆC CẦN LÀM (TO-DO)", at: CGPoint(x: rect.minX + 32, y: rect.minY + 28), size: 13)
+            }
+
+        case .dailyPlanner:
+            let headerY = rect.minY + 84
+            let midX = rect.minX + rect.width * 0.48
+            let priorityBottomY = rect.minY + rect.height * 0.42
+
+            // Schedule lines on left
+            let slotStep: CGFloat = max(24, (rect.height - 120) / 15.0)
+            context.setStrokeColor(lineColor)
+            context.setLineWidth(0.9)
+            for i in 0..<15 {
+                let y = headerY + 34 + CGFloat(i) * slotStep
+                if y < rect.maxY - 24 {
+                    context.move(to: CGPoint(x: rect.minX + 24, y: y))
+                    context.addLine(to: CGPoint(x: midX - 16, y: y))
+                    if rect.width >= 400 {
+                        let hour = 7 + i
+                        drawLabel(String(format: "%02d:00", hour), at: CGPoint(x: rect.minX + 26, y: y - 16), size: 10, weight: .medium)
+                    }
+                }
+            }
+
+            // Lines on right column
+            var ry = headerY + 34
+            while ry < rect.maxY - 24 {
+                context.move(to: CGPoint(x: midX + 16, y: ry))
+                context.addLine(to: CGPoint(x: rect.maxX - 24, y: ry))
+                ry += 32
+            }
+            context.strokePath()
+
+            // Structural lines
+            context.setStrokeColor(strongLineColor)
+            context.setLineWidth(1.5)
+            context.move(to: CGPoint(x: rect.minX + 24, y: headerY))
+            context.addLine(to: CGPoint(x: rect.maxX - 24, y: headerY))
+            context.move(to: CGPoint(x: midX, y: headerY))
+            context.addLine(to: CGPoint(x: midX, y: rect.maxY - 24))
+            context.move(to: CGPoint(x: midX + 12, y: priorityBottomY))
+            context.addLine(to: CGPoint(x: rect.maxX - 24, y: priorityBottomY))
+            context.strokePath()
+
+            if rect.width >= 400 {
+                drawLabel("KẾ HOẠCH NGÀY (DAILY PLANNER)  •  NGÀY: ____ / ____ / ________", at: CGPoint(x: rect.minX + 26, y: rect.minY + 30), size: 13)
+                drawLabel("LỊCH TRÌNH", at: CGPoint(x: rect.minX + 26, y: headerY + 10))
+                drawLabel("MỤC TIÊU ƯU TIÊN", at: CGPoint(x: midX + 18, y: headerY + 10))
+                drawLabel("GHI CHÚ & TỔNG KẾT", at: CGPoint(x: midX + 18, y: priorityBottomY + 10))
             }
         }
 

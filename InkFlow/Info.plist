@@ -28,6 +28,8 @@
 	<string>InkFlow cần quyền micro để ghi âm bài giảng kèm theo ghi chú của bạn.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>InkFlow cần quyền thư viện ảnh để chèn ảnh vào ghi chú của bạn.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>InkFlow cần quyền lưu ảnh để lưu vùng ảnh bạn sao chép vào thư viện ảnh iPad.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

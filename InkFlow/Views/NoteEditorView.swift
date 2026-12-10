@@ -35,6 +35,8 @@ struct NoteEditorView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
 
     @State private var capturedAIImage: CapturedAIImage?
+    @State private var copiedImagePreview: UIImage?
+    @State private var savedToPhotosToast: Bool = false
     @State private var showRenameAlert: Bool = false
     @State private var draftTitle: String = ""
     @State private var showClearConfirm: Bool = false
@@ -54,6 +56,11 @@ struct NoteEditorView: View {
 
                     if showAudioBar || audioService.isRecording || audioService.isPlaying {
                         audioControlBar(for: note)
+                    }
+
+                    if let copiedImg = copiedImagePreview {
+                        copiedImageActionBar(image: copiedImg, note: note)
+                            .transition(.move(edge: .top).combined(with: .opacity))
                     }
 
                     HStack(spacing: 0) {
@@ -82,6 +89,13 @@ struct NoteEditorView: View {
                             },
                             onCanvasTappedForText: { point in
                                 addTextBox(at: point, note: note)
+                            },
+                            onImageCopied: { image in
+                                toolMode = .pen
+                                savedToPhotosToast = false
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                    copiedImagePreview = image
+                                }
                             },
                             onRegionCaptured: { image in
                                 toolMode = .pen
@@ -316,6 +330,16 @@ struct NoteEditorView: View {
                         .frame(height: 20)
                         .padding(.horizontal, 2)
 
+                    // Image Copy / Snip Pen
+                    toolPillButton(
+                        icon: toolMode == .copyImage ? "xmark" : "crop",
+                        isActive: toolMode == .copyImage,
+                        activeTint: .blue
+                    ) {
+                        toolMode = (toolMode == .copyImage) ? .pen : .copyImage
+                    }
+                    .help("Bút sao chép ảnh (khoanh vùng cắt & copy)")
+
                     // Snip & Ask AI
                     toolPillButton(
                         icon: toolMode == .snipAI ? "xmark" : "sparkles",
@@ -418,6 +442,83 @@ struct NoteEditorView: View {
                 .frame(width: 38, height: 34)
                 .background(isActive ? activeTint : Color.clear)
                 .clipShape(Capsule())
+        }
+    }
+
+    // MARK: - Copied Image Quick Action Bar
+
+    private func copiedImageActionBar(image: UIImage, note: NoteItem) -> some View {
+        HStack(spacing: 12) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 44, height: 36)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(Color.secondary.opacity(0.3), lineWidth: 1)
+                )
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(savedToPhotosToast ? "Đã lưu vào Thư viện ảnh iPad!" : "Đã sao chép ảnh vào Clipboard!")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text("Bạn có thể dán sang app khác hoặc thao tác nhanh:")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button {
+                let center = canvasController.visibleCenterPointInCanvas()
+                if let saved = store.saveInsertedImage(image, for: note.id, at: center) {
+                    overlays.images.append(saved)
+                    store.saveOverlays(overlays, for: note.id)
+                    toolMode = .hand
+                }
+                withAnimation { copiedImagePreview = nil }
+            } label: {
+                Label("Dán vào trang", systemImage: "doc.on.clipboard.fill")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.blue)
+
+            Button {
+                UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+                savedToPhotosToast = true
+            } label: {
+                Label("Lưu ảnh", systemImage: "square.and.arrow.down")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+
+            Button {
+                let img = image
+                copiedImagePreview = nil
+                capturedAIImage = CapturedAIImage(image: img)
+            } label: {
+                Label("Hỏi AI", systemImage: "sparkles")
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .tint(.purple)
+
+            Button {
+                withAnimation { copiedImagePreview = nil }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+                    .font(.title3)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.blue.opacity(0.08))
+        .overlay(alignment: .bottom) {
+            Divider()
         }
     }
 
@@ -644,58 +745,65 @@ struct NoteEditorView: View {
 
             Divider()
 
-            Text("Màu nền giấy")
+            Text("Màu nền giấy (\(PaperColor.allCases.count) màu)")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            HStack(spacing: 12) {
-                ForEach(PaperColor.allCases) { color in
-                    VStack(spacing: 4) {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(color.swiftUIColor)
-                            .frame(width: 44, height: 34)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .strokeBorder(note.paperColor == color ? Color.blue : Color.gray.opacity(0.35), lineWidth: note.paperColor == color ? 2.5 : 1)
-                            )
-                        Text(color.displayName)
-                            .font(.caption2)
-                            .lineLimit(1)
-                    }
-                    .onTapGesture {
-                        var updated = note
-                        updated.paperColor = color
-                        store.updateNote(updated)
-                        if color.isDark && penColorHex == "#1C1C1E" {
-                            penColorHex = "#FFFFFF"
-                        } else if !color.isDark && penColorHex == "#FFFFFF" {
-                            penColorHex = "#1C1C1E"
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(PaperColor.allCases) { color in
+                        VStack(spacing: 4) {
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(color.swiftUIColor)
+                                .frame(width: 44, height: 32)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .strokeBorder(note.paperColor == color ? Color.blue : Color.gray.opacity(0.35), lineWidth: note.paperColor == color ? 2.5 : 1)
+                                )
+                            Text(color.displayName)
+                                .font(.caption2)
+                                .lineLimit(1)
+                        }
+                        .onTapGesture {
+                            var updated = note
+                            updated.paperColor = color
+                            store.updateNote(updated)
+                            if color.isDark && penColorHex == "#1C1C1E" {
+                                penColorHex = "#FFFFFF"
+                            } else if !color.isDark && penColorHex == "#FFFFFF" {
+                                penColorHex = "#1C1C1E"
+                            }
                         }
                     }
                 }
             }
 
-            Text("Mẫu giấy")
+            Text("Mẫu giấy take note (\(PaperTemplate.allCases.count) mẫu)")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                ForEach(PaperTemplate.allCases) { tpl in
-                    Button {
-                        var updated = note
-                        updated.template = tpl
-                        store.updateNote(updated)
-                    } label: {
-                        Label(tpl.displayName, systemImage: tpl.systemImage)
-                            .font(.caption.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(note.template == tpl ? Color.blue.opacity(0.15) : Color(.secondarySystemFill))
-                            .foregroundStyle(note.template == tpl ? .blue : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(PaperTemplate.allCases) { tpl in
+                        Button {
+                            var updated = note
+                            updated.template = tpl
+                            store.updateNote(updated)
+                        } label: {
+                            Label(tpl.displayName, systemImage: tpl.systemImage)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .padding(.horizontal, 6)
+                                .background(note.template == tpl ? Color.blue.opacity(0.15) : Color(.secondarySystemFill))
+                                .foregroundStyle(note.template == tpl ? .blue : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
                     }
                 }
             }
+            .frame(maxHeight: 200)
 
             Divider()
 

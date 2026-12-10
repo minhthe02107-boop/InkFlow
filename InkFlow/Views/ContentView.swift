@@ -6,6 +6,8 @@ struct ContentView: View {
 
     @State private var sidebarSelection: SidebarSelection? = .allNotes
     @State private var openedNoteId: UUID?
+    @State private var showHomeScreen: Bool = true
+    @State private var showNewNoteSheet: Bool = false
     @State private var searchText: String = ""
     @State private var isGridView: Bool = true
     @State private var showNewSubjectSheet: Bool = false
@@ -58,6 +60,25 @@ struct ContentView: View {
                     }
                 }
                 .transition(.opacity)
+            } else if showHomeScreen {
+                HomeStartView(
+                    onOpenNote: { id in
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            openedNoteId = id
+                        }
+                    },
+                    onImportPDF: {
+                        showPDFImporter = true
+                    },
+                    onOpenLibrary: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showHomeScreen = false
+                        }
+                    },
+                    onCreateCustomNote: {
+                        showNewNoteSheet = true
+                    }
+                )
             } else {
                 NavigationSplitView {
                     sidebarView
@@ -78,6 +99,20 @@ struct ContentView: View {
                     expandedDividers.insert(dividerId)
                 }
                 sidebarSelection = .subject(created.id)
+            }
+        }
+        .sheet(isPresented: $showNewNoteSheet) {
+            NewNoteSheetView(
+                subjects: store.subjects,
+                defaultSubjectId: currentSubjectIdForCreation
+            ) { title, subjectId, template, paperColor in
+                let created = store.createNote(
+                    title: title,
+                    subjectId: subjectId,
+                    template: template,
+                    paperColor: paperColor
+                )
+                openedNoteId = created.id
             }
         }
         .alert("Tạo nhóm mới (Divider)", isPresented: $showNewDividerAlert) {
@@ -232,6 +267,17 @@ struct ContentView: View {
         .listStyle(.sidebar)
         .navigationTitle("InkFlow")
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showHomeScreen = true
+                    }
+                } label: {
+                    Label("Trang chủ", systemImage: "house.fill")
+                }
+                .help("Quay lại màn hình khởi đầu")
+            }
+
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button {
@@ -449,47 +495,12 @@ struct ContentView: View {
                 }
                 .help("Nhập file PDF")
 
-                Menu {
-                    Section("Giấy sáng") {
-                        ForEach(PaperTemplate.allCases) { tpl in
-                            Button {
-                                let created = store.createNote(
-                                    subjectId: currentSubjectIdForCreation,
-                                    template: tpl,
-                                    paperColor: .white
-                                )
-                                openedNoteId = created.id
-                            } label: {
-                                Label("Giấy trắng — \(tpl.displayName)", systemImage: tpl.systemImage)
-                            }
-                        }
-                    }
-                    Section("Giấy dịu mắt / Nền tối") {
-                        Button {
-                            let created = store.createNote(
-                                subjectId: currentSubjectIdForCreation,
-                                template: .lined,
-                                paperColor: .cream
-                            )
-                            openedNoteId = created.id
-                        } label: {
-                            Label("Giấy kem kẻ ngang", systemImage: "sun.haze")
-                        }
-                        Button {
-                            let created = store.createNote(
-                                subjectId: currentSubjectIdForCreation,
-                                template: .dotted,
-                                paperColor: .dark
-                            )
-                            openedNoteId = created.id
-                        } label: {
-                            Label("Giấy tối (Dark Mode)", systemImage: "moon.fill")
-                        }
-                    }
+                Button {
+                    showNewNoteSheet = true
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "square.and.pencil")
-                        Text("Mới")
+                        Text("Tạo mới")
                             .fontWeight(.semibold)
                     }
                     .padding(.horizontal, 12)
@@ -497,13 +508,6 @@ struct ContentView: View {
                     .background(Color.blue)
                     .foregroundStyle(.white)
                     .clipShape(Capsule())
-                } primaryAction: {
-                    let created = store.createNote(
-                        subjectId: currentSubjectIdForCreation,
-                        template: .lined,
-                        paperColor: .white
-                    )
-                    openedNoteId = created.id
                 }
             }
         }
@@ -555,7 +559,7 @@ struct ContentView: View {
     }
 }
 
-private struct NoteThumbnailCard: View {
+struct NoteThumbnailCard: View {
     let note: NoteItem
     let subject: Subject?
     let thumbnail: UIImage?

@@ -5,17 +5,31 @@ import UIKit
 enum PaperTemplate: String, Codable, CaseIterable, Identifiable {
     case blank
     case lined
+    case narrowLined
+    case wideLined
     case grid
+    case smallGrid
     case dotted
+    case cornell
+    case twoColumn
+    case checklist
+    case dailyPlanner
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .blank: return "Giấy trắng"
-        case .lined: return "Kẻ ngang"
-        case .grid: return "Ô ly"
+        case .lined: return "Kẻ ngang chuẩn"
+        case .narrowLined: return "Kẻ ngang hẹp"
+        case .wideLined: return "Kẻ ngang rộng"
+        case .grid: return "Ô ly chuẩn"
+        case .smallGrid: return "Ô ly nhỏ (5mm)"
         case .dotted: return "Chấm bi"
+        case .cornell: return "Cornell Notes"
+        case .twoColumn: return "Chia 2 cột"
+        case .checklist: return "To-Do Checklist"
+        case .dailyPlanner: return "Kế hoạch ngày"
         }
     }
 
@@ -23,8 +37,15 @@ enum PaperTemplate: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .blank: return "doc"
         case .lined: return "text.alignleft"
+        case .narrowLined: return "line.3.horizontal"
+        case .wideLined: return "text.justify"
         case .grid: return "grid"
+        case .smallGrid: return "squareshape.split.3x3"
         case .dotted: return "circle.grid.3x3"
+        case .cornell: return "sidebar.left"
+        case .twoColumn: return "rectangle.split.2x1"
+        case .checklist: return "checklist"
+        case .dailyPlanner: return "calendar.day.timeline.left"
         }
     }
 }
@@ -32,17 +53,23 @@ enum PaperTemplate: String, Codable, CaseIterable, Identifiable {
 enum PaperColor: String, Codable, CaseIterable, Identifiable {
     case white
     case cream
+    case vintage
     case dark
+    case charcoal
     case softBlue
+    case softMint
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .white: return "Trắng"
-        case .cream: return "Kem dịu mắt"
-        case .dark: return "Nền tối"
+        case .cream: return "Kem dịu"
+        case .vintage: return "Cổ điển"
+        case .dark: return "Đen tối"
+        case .charcoal: return "Xám than"
         case .softBlue: return "Xanh nhạt"
+        case .softMint: return "Xanh mint"
         }
     }
 
@@ -50,8 +77,11 @@ enum PaperColor: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .white: return .white
         case .cream: return UIColor(red: 0.99, green: 0.97, blue: 0.91, alpha: 1.0)
-        case .dark: return UIColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 1.0)
+        case .vintage: return UIColor(red: 0.95, green: 0.91, blue: 0.82, alpha: 1.0)
+        case .dark: return UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1.0)
+        case .charcoal: return UIColor(red: 0.18, green: 0.19, blue: 0.22, alpha: 1.0)
         case .softBlue: return UIColor(red: 0.93, green: 0.96, blue: 1.0, alpha: 1.0)
+        case .softMint: return UIColor(red: 0.92, green: 0.98, blue: 0.94, alpha: 1.0)
         }
     }
 
@@ -61,17 +91,19 @@ enum PaperColor: String, Codable, CaseIterable, Identifiable {
 
     var lineUIColor: UIColor {
         switch self {
-        case .dark:
-            return UIColor(white: 1.0, alpha: 0.16)
-        case .cream:
-            return UIColor(red: 0.80, green: 0.75, blue: 0.65, alpha: 0.65)
+        case .dark, .charcoal:
+            return UIColor(white: 1.0, alpha: 0.17)
+        case .cream, .vintage:
+            return UIColor(red: 0.72, green: 0.66, blue: 0.55, alpha: 0.65)
+        case .softMint:
+            return UIColor(red: 0.62, green: 0.78, blue: 0.68, alpha: 0.65)
         default:
             return UIColor(red: 0.76, green: 0.83, blue: 0.92, alpha: 0.75)
         }
     }
 
     var isDark: Bool {
-        self == .dark
+        self == .dark || self == .charcoal
     }
 }
 
@@ -83,6 +115,7 @@ enum EditorToolMode: String, Equatable {
     case lasso
     case hand
     case text
+    case copyImage
     case snipAI
 }
 
