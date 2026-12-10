@@ -2,17 +2,31 @@ import SwiftUI
 
 struct NewSubjectSheet: View {
     @Environment(\.dismiss) private var dismiss
+    let dividers: [DividerGroup]
+
     @State private var name: String = ""
+    @State private var selectedDividerId: UUID? = nil
     @State private var selectedColor: String = SubjectPalette.colors[0]
     @State private var selectedIcon: String = SubjectPalette.icons[0]
 
-    let onCreate: (String, String, String) -> Void
+    let onCreate: (String, UUID?, String, String) -> Void
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Tên thư mục / môn học") {
+                Section("Tên môn học / thư mục") {
                     TextField("Ví dụ: Toán cao cấp, Tiếng Anh...", text: $name)
+                }
+
+                if !dividers.isEmpty {
+                    Section("Thuộc nhóm (Divider)") {
+                        Picker("Nhóm", selection: $selectedDividerId) {
+                            Text("Không thuộc nhóm nào").tag(UUID?.none)
+                            ForEach(dividers) { divider in
+                                Text(divider.name).tag(Optional(divider.id))
+                            }
+                        }
+                    }
                 }
 
                 Section("Màu sắc") {
@@ -55,7 +69,7 @@ struct NewSubjectSheet: View {
                     .padding(.vertical, 6)
                 }
             }
-            .navigationTitle("Tạo thư mục mới")
+            .navigationTitle("Tạo môn học mới")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -63,7 +77,7 @@ struct NewSubjectSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Tạo") {
-                        onCreate(name, selectedColor, selectedIcon)
+                        onCreate(name, selectedDividerId, selectedColor, selectedIcon)
                         dismiss()
                     }
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

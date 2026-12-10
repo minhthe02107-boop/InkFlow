@@ -9,7 +9,7 @@ final class NoteCanvasController: ObservableObject {
 
     @Published var canUndo: Bool = false
     @Published var canRedo: Bool = false
-    @Published var isToolPickerVisible: Bool = true
+    @Published var isSystemToolPickerVisible: Bool = false
 
     func undo() {
         viewController?.performUndo()
@@ -27,9 +27,17 @@ final class NoteCanvasController: ObservableObject {
         viewController?.fitPageWidth(animated: true)
     }
 
-    func toggleToolPicker() {
-        isToolPickerVisible.toggle()
-        viewController?.setToolPickerVisible(isToolPickerVisible)
+    func scrollToPage(_ index: Int) {
+        viewController?.scrollToPage(index: index)
+    }
+
+    func toggleSystemToolPicker() {
+        isSystemToolPickerVisible.toggle()
+        viewController?.setSystemToolPickerVisible(isSystemToolPickerVisible)
+    }
+
+    func visibleCenterPointInCanvas() -> CGPoint {
+        viewController?.visibleCenterPointInCanvas() ?? CGPoint(x: 160, y: 200)
     }
 
     func currentDrawing() -> PKDrawing {
@@ -40,19 +48,31 @@ final class NoteCanvasController: ObservableObject {
 struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     let noteId: UUID
     let template: PaperTemplate
+    let paperColor: PaperColor
     let pageCount: Int
     let pdfURL: URL?
     let pencilOnly: Bool
-    let isSnipMode: Bool
+    let toolMode: EditorToolMode
+    let penColorHex: String
+    let penWidth: CGFloat
+    let highlighterColorHex: String
+    let highlighterWidth: CGFloat
+    let overlays: NoteOverlayData
     let loadDrawing: () -> PKDrawing
+    let loadImage: (String) -> UIImage?
     let controller: NoteCanvasController
     let onDrawingChanged: (PKDrawing) -> Void
+    let onOverlaysChanged: (NoteOverlayData) -> Void
+    let onCanvasTappedForText: (CGPoint) -> Void
     let onRegionCaptured: (UIImage) -> Void
 
     func makeUIViewController(context: Context) -> NoteCanvasViewController {
         let vc = NoteCanvasViewController()
         vc.onDrawingChanged = onDrawingChanged
+        vc.onOverlaysChanged = onOverlaysChanged
+        vc.onCanvasTappedForText = onCanvasTappedForText
         vc.onRegionCaptured = onRegionCaptured
+        vc.loadImageClosure = loadImage
         vc.onUndoStateChanged = { [weak controller] canUndo, canRedo in
             Task { @MainActor in
                 controller?.canUndo = canUndo
@@ -63,10 +83,16 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
         vc.configure(
             noteId: noteId,
             template: template,
+            paperColor: paperColor,
             pageCount: pageCount,
             pdfURL: pdfURL,
             pencilOnly: pencilOnly,
-            isSnipMode: isSnipMode,
+            toolMode: toolMode,
+            penColorHex: penColorHex,
+            penWidth: penWidth,
+            highlighterColorHex: highlighterColorHex,
+            highlighterWidth: highlighterWidth,
+            overlays: overlays,
             loadDrawing: loadDrawing
         )
         return vc
@@ -75,14 +101,23 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: NoteCanvasViewController, context: Context) {
         controller.viewController = uiViewController
         uiViewController.onDrawingChanged = onDrawingChanged
+        uiViewController.onOverlaysChanged = onOverlaysChanged
+        uiViewController.onCanvasTappedForText = onCanvasTappedForText
         uiViewController.onRegionCaptured = onRegionCaptured
+        uiViewController.loadImageClosure = loadImage
         uiViewController.configure(
             noteId: noteId,
             template: template,
+            paperColor: paperColor,
             pageCount: pageCount,
             pdfURL: pdfURL,
             pencilOnly: pencilOnly,
-            isSnipMode: isSnipMode,
+            toolMode: toolMode,
+            penColorHex: penColorHex,
+            penWidth: penWidth,
+            highlighterColorHex: highlighterColorHex,
+            highlighterWidth: highlighterWidth,
+            overlays: overlays,
             loadDrawing: loadDrawing
         )
     }
@@ -93,26 +128,34 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     private let containerView = UIView()
     private let pagesContainerView = UIView()
     let canvasView = PKCanvasView()
+    private let overlaysContainerView = UIView()
     private let toolPicker = PKToolPicker()
     private let snipOverlayView = SnipOverlayView()
+    private var textTapGesture: UITapGestureRecognizer?
 
     private var currentNoteId: UUID?
     private var currentTemplate: PaperTemplate = .lined
+    private var currentPaperColor: PaperColor = .white
     private var currentPageCount: Int = 1
     private var currentPDFURL: URL?
     private var currentPDFDocument: PDFDocument?
+    private var currentOverlays = NoteOverlayData()
+    private var currentToolMode: EditorToolMode = .pen
     private var pageViews: [SinglePageView] = []
     private var saveWorkItem: DispatchWorkItem?
     private var hasPerformedInitialFit = false
-    private var isToolPickerShown = true
+    private var isSystemToolPickerShown = false
 
     var onDrawingChanged: ((PKDrawing) -> Void)?
+    var onOverlaysChanged: ((NoteOverlayData) -> Void)?
+    var onCanvasTappedForText: ((CGPoint) -> Void)?
     var onRegionCaptured: ((UIImage) -> Void)?
     var onUndoStateChanged: ((Bool, Bool) -> Void)?
+    var loadImageClosure: ((String) -> UIImage?)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .secondarySystemBackground
+        view.backgroundColor = UIColor.systemGroupedBackground
 
         scrollView.delegate = self
         scrollView.minimumZoomScale = 0.4
@@ -121,7 +164,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         scrollView.alwaysBounceVertical = true
         scrollView.showsVerticalScrollIndicator = true
         scrollView.showsHorizontalScrollIndicator = true
-        scrollView.backgroundColor = .secondarySystemBackground
+        scrollView.backgroundColor = UIColor.systemGroupedBackground
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scrollView)
 
@@ -146,6 +189,15 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         canvasView.drawingPolicy = .pencilOnly
         containerView.addSubview(canvasView)
 
+        overlaysContainerView.backgroundColor = .clear
+        containerView.addSubview(overlaysContainerView)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTextPlacementTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.isEnabled = false
+        containerView.addGestureRecognizer(tap)
+        textTapGesture = tap
+
         snipOverlayView.isHidden = true
         snipOverlayView.translatesAutoresizingMaskIntoConstraints = false
         snipOverlayView.onSelectionCompleted = { [weak self] overlayRect in
@@ -163,7 +215,8 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        setupToolPicker()
+        toolPicker.addObserver(canvasView)
+        setSystemToolPickerVisible(isSystemToolPickerShown)
         if !hasPerformedInitialFit {
             hasPerformedInitialFit = true
             fitPageWidth(animated: false)
@@ -181,16 +234,8 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         centerContentIfNeeded()
     }
 
-    private func setupToolPicker() {
-        toolPicker.addObserver(canvasView)
-        toolPicker.setVisible(isToolPickerShown, forFirstResponder: canvasView)
-        if isToolPickerShown {
-            canvasView.becomeFirstResponder()
-        }
-    }
-
-    func setToolPickerVisible(_ visible: Bool) {
-        isToolPickerShown = visible
+    func setSystemToolPickerVisible(_ visible: Bool) {
+        isSystemToolPickerShown = visible
         toolPicker.setVisible(visible, forFirstResponder: canvasView)
         if visible {
             canvasView.becomeFirstResponder()
@@ -202,10 +247,16 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     func configure(
         noteId: UUID,
         template: PaperTemplate,
+        paperColor: PaperColor,
         pageCount: Int,
         pdfURL: URL?,
         pencilOnly: Bool,
-        isSnipMode: Bool,
+        toolMode: EditorToolMode,
+        penColorHex: String,
+        penWidth: CGFloat,
+        highlighterColorHex: String,
+        highlighterWidth: CGFloat,
+        overlays: NoteOverlayData,
         loadDrawing: () -> PKDrawing
     ) {
         let isSwitchingNote = (currentNoteId != noteId)
@@ -225,8 +276,10 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
             || pdfChanged
             || currentPageCount != pageCount
             || currentTemplate != template
+            || currentPaperColor != paperColor
 
         currentTemplate = template
+        currentPaperColor = paperColor
         currentPageCount = max(1, pageCount)
 
         if layoutNeedsRebuild {
@@ -243,64 +296,93 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
             notifyUndoState()
         }
 
-        applyInputPolicy(pencilOnly: pencilOnly)
-        snipOverlayView.isHidden = !isSnipMode
-        if isSnipMode {
+        if currentOverlays != overlays || isSwitchingNote {
+            currentOverlays = overlays
+            rebuildOverlayViews()
+        }
+
+        currentToolMode = toolMode
+        applyToolAndInputPolicy(
+            toolMode: toolMode,
+            pencilOnly: pencilOnly,
+            penColorHex: penColorHex,
+            penWidth: penWidth,
+            highlighterColorHex: highlighterColorHex,
+            highlighterWidth: highlighterWidth
+        )
+
+        let isSnip = (toolMode == .snipAI)
+        snipOverlayView.isHidden = !isSnip
+        if isSnip {
             snipOverlayView.resetSelection()
         }
     }
 
-    private func captureRegion(fromOverlayRect overlayRect: CGRect) {
-        let rawCanvasRect = containerView.convert(overlayRect, from: snipOverlayView)
-        let clampedRect = rawCanvasRect.intersection(containerView.bounds)
-        guard clampedRect.width >= 16, clampedRect.height >= 16 else { return }
-
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2.0
-        format.opaque = true
-
-        let renderer = UIGraphicsImageRenderer(size: clampedRect.size, format: format)
-        let image = renderer.image { rendererContext in
-            let ctx = rendererContext.cgContext
-            ctx.setFillColor(UIColor.white.cgColor)
-            ctx.fill(CGRect(origin: .zero, size: clampedRect.size))
-
-            ctx.saveGState()
-            ctx.translateBy(x: -clampedRect.minX, y: -clampedRect.minY)
-            for pageView in pageViews where pageView.frame.intersects(clampedRect) {
-                ctx.saveGState()
-                ctx.translateBy(x: pageView.frame.minX, y: pageView.frame.minY)
-                let localBounds = CGRect(origin: .zero, size: pageView.frame.size)
-                if let pdfPage = pageView.pdfPage {
-                    PageLayoutMetrics.drawPDFPage(pdfPage, in: localBounds, context: ctx)
-                } else {
-                    PageLayoutMetrics.drawPaperPattern(pageView.template, in: localBounds, context: ctx)
-                }
-                ctx.restoreGState()
+    private func applyToolAndInputPolicy(
+        toolMode: EditorToolMode,
+        pencilOnly: Bool,
+        penColorHex: String,
+        penWidth: CGFloat,
+        highlighterColorHex: String,
+        highlighterWidth: CGFloat
+    ) {
+        let isDrawingTool: Bool
+        switch toolMode {
+        case .pen:
+            isDrawingTool = true
+            if !isSystemToolPickerShown {
+                canvasView.tool = PKInkingTool(.pen, color: UIColor(hex: penColorHex), width: penWidth)
             }
-            ctx.restoreGState()
-
-            let inkImage = canvasView.drawing.image(from: clampedRect, scale: 2.0)
-            inkImage.draw(in: CGRect(origin: .zero, size: clampedRect.size))
+        case .highlighter:
+            isDrawingTool = true
+            if !isSystemToolPickerShown {
+                canvasView.tool = PKInkingTool(
+                    .marker,
+                    color: UIColor(hex: highlighterColorHex).withAlphaComponent(0.35),
+                    width: highlighterWidth
+                )
+            }
+        case .eraserObject:
+            isDrawingTool = true
+            if !isSystemToolPickerShown {
+                canvasView.tool = PKEraserTool(.vector)
+            }
+        case .eraserPixel:
+            isDrawingTool = true
+            if !isSystemToolPickerShown {
+                canvasView.tool = PKEraserTool(.bitmap)
+            }
+        case .lasso:
+            isDrawingTool = true
+            if !isSystemToolPickerShown {
+                canvasView.tool = PKLassoTool()
+            }
+        case .hand, .text, .snipAI:
+            isDrawingTool = false
         }
 
-        UIPasteboard.general.image = image
-        onRegionCaptured?(image)
-    }
+        canvasView.isUserInteractionEnabled = isDrawingTool
+        overlaysContainerView.isUserInteractionEnabled = (toolMode == .hand || toolMode == .text)
+        textTapGesture?.isEnabled = (toolMode == .text)
 
-    private func applyInputPolicy(pencilOnly: Bool) {
-        canvasView.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
-        if pencilOnly {
-            // Finger pans smoothly while Apple Pencil exclusively draws
+        if !isDrawingTool {
             scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
-            scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-        } else {
-            // Single finger draws; two fingers pan/zoom
-            scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
             scrollView.panGestureRecognizer.allowedTouchTypes = [
                 NSNumber(value: UITouch.TouchType.direct.rawValue),
                 NSNumber(value: UITouch.TouchType.pencil.rawValue)
             ]
+        } else {
+            canvasView.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
+            if pencilOnly {
+                scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
+                scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            } else {
+                scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
+                scrollView.panGestureRecognizer.allowedTouchTypes = [
+                    NSNumber(value: UITouch.TouchType.direct.rawValue),
+                    NSNumber(value: UITouch.TouchType.pencil.rawValue)
+                ]
+            }
         }
     }
 
@@ -316,6 +398,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         for (index, frame) in layout.frames.enumerated() {
             let pageView = SinglePageView(frame: frame)
             pageView.template = currentTemplate
+            pageView.paperColor = currentPaperColor
             pageView.pdfPage = currentPDFDocument?.page(at: index)
             pageView.pageNumber = index + 1
             pagesContainerView.addSubview(pageView)
@@ -326,11 +409,81 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         containerView.frame = CGRect(origin: .zero, size: totalSize)
         pagesContainerView.frame = containerView.bounds
         canvasView.frame = containerView.bounds
+        overlaysContainerView.frame = containerView.bounds
         scrollView.contentSize = CGSize(
             width: totalSize.width * scrollView.zoomScale,
             height: totalSize.height * scrollView.zoomScale
         )
         centerContentIfNeeded()
+    }
+
+    private func rebuildOverlayViews() {
+        overlaysContainerView.subviews.forEach { $0.removeFromSuperview() }
+
+        for imgItem in currentOverlays.images {
+            guard let uiImage = loadImageClosure?(imgItem.filename) else { continue }
+            let view = DraggableImageOverlayView(item: imgItem, image: uiImage)
+            view.onUpdated = { [weak self] updated in
+                guard let self else { return }
+                if let idx = self.currentOverlays.images.firstIndex(where: { $0.id == updated.id }) {
+                    self.currentOverlays.images[idx] = updated
+                    self.onOverlaysChanged?(self.currentOverlays)
+                }
+            }
+            view.onDelete = { [weak self] id in
+                guard let self else { return }
+                self.currentOverlays.images.removeAll { $0.id == id }
+                self.rebuildOverlayViews()
+                self.onOverlaysChanged?(self.currentOverlays)
+            }
+            overlaysContainerView.addSubview(view)
+        }
+
+        for box in currentOverlays.textBoxes {
+            let view = DraggableTextBoxOverlayView(box: box)
+            view.onUpdated = { [weak self] updated in
+                guard let self else { return }
+                if let idx = self.currentOverlays.textBoxes.firstIndex(where: { $0.id == updated.id }) {
+                    self.currentOverlays.textBoxes[idx] = updated
+                    self.onOverlaysChanged?(self.currentOverlays)
+                }
+            }
+            view.onDelete = { [weak self] id in
+                guard let self else { return }
+                self.currentOverlays.textBoxes.removeAll { $0.id == id }
+                self.rebuildOverlayViews()
+                self.onOverlaysChanged?(self.currentOverlays)
+            }
+            overlaysContainerView.addSubview(view)
+        }
+    }
+
+    @objc private func handleTextPlacementTap(_ gesture: UITapGestureRecognizer) {
+        let point = gesture.location(in: containerView)
+        // Avoid spawning a new box if tapping inside an existing overlay
+        for subview in overlaysContainerView.subviews where subview.frame.contains(point) {
+            return
+        }
+        onCanvasTappedForText?(point)
+    }
+
+    func visibleCenterPointInCanvas() -> CGPoint {
+        let visibleCenter = CGPoint(
+            x: scrollView.contentOffset.x + scrollView.bounds.width / 2,
+            y: scrollView.contentOffset.y + scrollView.bounds.height / 2
+        )
+        let scale = max(0.1, scrollView.zoomScale)
+        return CGPoint(
+            x: max(40, min(PageLayoutMetrics.pageWidth - 200, visibleCenter.x / scale - 130)),
+            y: max(60, visibleCenter.y / scale - 100)
+        )
+    }
+
+    func scrollToPage(index: Int) {
+        guard index >= 0, index < pageViews.count else { return }
+        let pageFrame = pageViews[index].frame
+        let targetY = max(0, pageFrame.minY * scrollView.zoomScale - 16)
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: true)
     }
 
     func fitPageWidth(animated: Bool) {
@@ -349,9 +502,59 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         scrollView.contentInset = UIEdgeInsets(
             top: verticalInset,
             left: horizontalInset,
-            bottom: max(120, verticalInset),
+            bottom: max(140, verticalInset),
             right: horizontalInset
         )
+    }
+
+    private func captureRegion(fromOverlayRect overlayRect: CGRect) {
+        let rawCanvasRect = containerView.convert(overlayRect, from: snipOverlayView)
+        let clampedRect = rawCanvasRect.intersection(containerView.bounds)
+        guard clampedRect.width >= 16, clampedRect.height >= 16 else { return }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2.0
+        format.opaque = true
+
+        let renderer = UIGraphicsImageRenderer(size: clampedRect.size, format: format)
+        let image = renderer.image { rendererContext in
+            let ctx = rendererContext.cgContext
+            ctx.setFillColor(currentPaperColor.uiColor.cgColor)
+            ctx.fill(CGRect(origin: .zero, size: clampedRect.size))
+
+            ctx.saveGState()
+            ctx.translateBy(x: -clampedRect.minX, y: -clampedRect.minY)
+            for pageView in pageViews where pageView.frame.intersects(clampedRect) {
+                ctx.saveGState()
+                ctx.translateBy(x: pageView.frame.minX, y: pageView.frame.minY)
+                let localBounds = CGRect(origin: .zero, size: pageView.frame.size)
+                if let pdfPage = pageView.pdfPage {
+                    PageLayoutMetrics.drawPDFPage(pdfPage, in: localBounds, context: ctx)
+                } else {
+                    PageLayoutMetrics.drawPaperPattern(
+                        pageView.template,
+                        paperColor: pageView.paperColor,
+                        in: localBounds,
+                        context: ctx
+                    )
+                }
+                ctx.restoreGState()
+            }
+            ctx.restoreGState()
+
+            PageLayoutMetrics.drawOverlays(
+                currentOverlays,
+                inCanvasRect: clampedRect,
+                targetRect: CGRect(origin: .zero, size: clampedRect.size),
+                loadImage: { [weak self] name in self?.loadImageClosure?(name) }
+            )
+
+            let inkImage = canvasView.drawing.image(from: clampedRect, scale: 2.0)
+            inkImage.draw(in: CGRect(origin: .zero, size: clampedRect.size))
+        }
+
+        UIPasteboard.general.image = image
+        onRegionCaptured?(image)
     }
 
     // MARK: - Actions
@@ -423,6 +626,177 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     }
 }
 
+// MARK: - Draggable Text Box Overlay
+
+final class DraggableTextBoxOverlayView: UIView, UITextViewDelegate {
+    private var box: NoteTextBox
+    private let textView = UITextView()
+    private let deleteButton = UIButton(type: .system)
+
+    var onUpdated: ((NoteTextBox) -> Void)?
+    var onDelete: ((UUID) -> Void)?
+
+    init(box: NoteTextBox) {
+        self.box = box
+        super.init(frame: CGRect(x: box.x, y: box.y, width: box.width, height: 110))
+        backgroundColor = UIColor.systemBlue.withAlphaComponent(0.04)
+        layer.cornerRadius = 8
+        layer.borderWidth = 1
+        layer.borderColor = UIColor.systemBlue.withAlphaComponent(0.35).cgColor
+
+        textView.text = box.text
+        textView.font = UIFont.systemFont(ofSize: CGFloat(box.fontSize))
+        textView.textColor = UIColor(hex: box.colorHex)
+        textView.backgroundColor = .clear
+        textView.isScrollEnabled = false
+        textView.delegate = self
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(textView)
+
+        deleteButton.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        deleteButton.tintColor = .systemRed
+        deleteButton.translatesAutoresizingMaskIntoConstraints = false
+        deleteButton.addTarget(self, action: #selector(handleDelete), for: .touchUpInside)
+        addSubview(deleteButton)
+
+        NSLayoutConstraint.activate([
+            textView.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            textView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            textView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -26),
+            textView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+
+            deleteButton.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            deleteButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            deleteButton.widthAnchor.constraint(equalToConstant: 24),
+            deleteButton.heightAnchor.constraint(equalToConstant: 24)
+        ])
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        addGestureRecognizer(pan)
+        fitHeight()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func fitHeight() {
+        let fitting = textView.sizeThatFits(CGSize(width: frame.width - 32, height: .greatestFiniteMagnitude))
+        frame.size.height = max(56, fitting.height + 16)
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard let parent = superview else { return }
+        let translation = gesture.translation(in: parent)
+        center = CGPoint(x: center.x + translation.x, y: center.y + translation.y)
+        gesture.setTranslation(.zero, in: parent)
+        if gesture.state == .ended {
+            box.x = Double(frame.minX)
+            box.y = Double(frame.minY)
+            onUpdated?(box)
+        }
+    }
+
+    @objc private func handleDelete() {
+        onDelete?(box.id)
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        box.text = textView.text
+        fitHeight()
+        onUpdated?(box)
+    }
+}
+
+// MARK: - Draggable & Resizable Image Overlay
+
+final class DraggableImageOverlayView: UIView {
+    private var item: NoteImageItem
+    private let imageView = UIImageView()
+    private let deleteButton = UIButton(type: .system)
+
+    var onUpdated: ((NoteImageItem) -> Void)?
+    var onDelete: ((UUID) -> Void)?
+
+    init(item: NoteImageItem, image: UIImage) {
+        self.item = item
+        super.init(frame: CGRect(x: item.x, y: item.y, width: item.width, height: item.height))
+        layer.cornerRadius = 8
+        layer.borderWidth = 1.2
+        layer.borderColor = UIColor.systemBlue.withAlphaComponent(0.45).cgColor
+        clipsToBounds = true
+
+        imageView.image = image
+        imageView.contentMode = .scaleAspectFit
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(imageView)
+
+        deleteButton.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        deleteButton.tintColor = .systemRed
+        deleteButton.backgroundColor = UIColor.white.withAlphaComponent(0.85)
+        deleteButton.layer.cornerRadius = 12
+        deleteButton.translatesAutoresizingMaskIntoConstraints = false
+        deleteButton.addTarget(self, action: #selector(handleDelete), for: .touchUpInside)
+        addSubview(deleteButton)
+
+        NSLayoutConstraint.activate([
+            imageView.topAnchor.constraint(equalTo: topAnchor),
+            imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            deleteButton.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            deleteButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            deleteButton.widthAnchor.constraint(equalToConstant: 26),
+            deleteButton.heightAnchor.constraint(equalToConstant: 26)
+        ])
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        addGestureRecognizer(pan)
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        addGestureRecognizer(pinch)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard let parent = superview else { return }
+        let translation = gesture.translation(in: parent)
+        center = CGPoint(x: center.x + translation.x, y: center.y + translation.y)
+        gesture.setTranslation(.zero, in: parent)
+        if gesture.state == .ended {
+            item.x = Double(frame.minX)
+            item.y = Double(frame.minY)
+            onUpdated?(item)
+        }
+    }
+
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        let scale = gesture.scale
+        let newW = max(80, min(720, frame.width * scale))
+        let newH = max(60, min(900, frame.height * scale))
+        let oldCenter = center
+        frame.size = CGSize(width: newW, height: newH)
+        center = oldCenter
+        gesture.scale = 1.0
+        if gesture.state == .ended {
+            item.x = Double(frame.minX)
+            item.y = Double(frame.minY)
+            item.width = Double(frame.width)
+            item.height = Double(frame.height)
+            onUpdated?(item)
+        }
+    }
+
+    @objc private func handleDelete() {
+        onDelete?(item.id)
+    }
+}
+
+// MARK: - AI Region Snip Overlay
+
 final class SnipOverlayView: UIView {
     var onSelectionCompleted: ((CGRect) -> Void)?
 
@@ -433,7 +807,7 @@ final class SnipOverlayView: UIView {
         label.text = "  Kéo Apple Pencil hoặc ngón tay để khoanh vùng copy & hỏi AI  "
         label.font = .systemFont(ofSize: 14, weight: .semibold)
         label.textColor = .white
-        label.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.92)
+        label.backgroundColor = UIColor.systemPurple.withAlphaComponent(0.92)
         label.layer.cornerRadius = 16
         label.clipsToBounds = true
         label.textAlignment = .center
@@ -502,7 +876,7 @@ final class SnipOverlayView: UIView {
         guard currentRect.width > 1, currentRect.height > 1 else { return }
         ctx.clear(currentRect)
 
-        ctx.setStrokeColor(UIColor.systemBlue.cgColor)
+        ctx.setStrokeColor(UIColor.systemPurple.cgColor)
         ctx.setLineWidth(2.2)
         ctx.setLineDash(phase: 0, lengths: [6, 4])
         ctx.stroke(currentRect)

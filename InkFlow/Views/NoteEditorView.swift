@@ -1,5 +1,7 @@
 import PencilKit
+import PhotosUI
 import SwiftUI
+import UIKit
 
 struct CapturedAIImage: Identifiable {
     let id = UUID()
@@ -9,10 +11,29 @@ struct CapturedAIImage: Identifiable {
 struct NoteEditorView: View {
     @EnvironmentObject private var store: NoteStore
     let noteId: UUID
+    let onClose: () -> Void
 
     @StateObject private var canvasController = NoteCanvasController()
+    @StateObject private var audioService = AudioRecorderService()
+
+    // Tool & drawing state
+    @State private var toolMode: EditorToolMode = .pen
     @State private var pencilOnly: Bool = true
-    @State private var isSnipMode: Bool = false
+    @State private var penColorHex: String = "#1C1C1E"
+    @State private var penWidth: CGFloat = 3.5
+    @State private var highlighterColorHex: String = "#FFE600"
+    @State private var highlighterWidth: CGFloat = 20.0
+    @State private var overlays: NoteOverlayData = NoteOverlayData()
+
+    // Popovers, panels & sheets
+    @State private var showPenPopover: Bool = false
+    @State private var showHighlighterPopover: Bool = false
+    @State private var showEraserPopover: Bool = false
+    @State private var showPaperPopover: Bool = false
+    @State private var showPageManager: Bool = false
+    @State private var showAudioBar: Bool = false
+    @State private var selectedPhotoItem: PhotosPickerItem?
+
     @State private var capturedAIImage: CapturedAIImage?
     @State private var showRenameAlert: Bool = false
     @State private var draftTitle: String = ""
@@ -28,148 +49,78 @@ struct NoteEditorView: View {
     var body: some View {
         Group {
             if let note {
-                NoteCanvasRepresentable(
-                    noteId: note.id,
-                    template: note.template,
-                    pageCount: note.pageCount,
-                    pdfURL: note.hasPDF ? store.pdfURL(for: note.id) : nil,
-                    pencilOnly: pencilOnly,
-                    isSnipMode: isSnipMode,
-                    loadDrawing: { store.loadDrawing(for: note.id) },
-                    controller: canvasController,
-                    onDrawingChanged: { updatedDrawing in
-                        store.saveDrawing(updatedDrawing, for: note.id)
-                    },
-                    onRegionCaptured: { image in
-                        isSnipMode = false
-                        capturedAIImage = CapturedAIImage(image: image)
-                    }
-                )
-                .ignoresSafeArea(.container, edges: .bottom)
-                .navigationTitle(note.title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItemGroup(placement: .navigationBarLeading) {
-                        Button {
-                            canvasController.undo()
-                        } label: {
-                            Image(systemName: "arrow.uturn.backward")
-                        }
-                        .disabled(!canvasController.canUndo)
-                        .help("Hoàn tác")
+                VStack(spacing: 0) {
+                    notabilityTopBar(for: note)
 
-                        Button {
-                            canvasController.redo()
-                        } label: {
-                            Image(systemName: "arrow.uturn.forward")
-                        }
-                        .disabled(!canvasController.canRedo)
-                        .help("Làm lại")
+                    if showAudioBar || audioService.isRecording || audioService.isPlaying {
+                        audioControlBar(for: note)
                     }
 
-                    ToolbarItemGroup(placement: .navigationBarTrailing) {
-                        Button {
-                            isSnipMode.toggle()
-                        } label: {
-                            Image(systemName: isSnipMode ? "xmark.circle.fill" : "sparkles")
-                                .foregroundStyle(isSnipMode ? Color.red : Color.purple)
+                    HStack(spacing: 0) {
+                        NoteCanvasRepresentable(
+                            noteId: note.id,
+                            template: note.template,
+                            paperColor: note.paperColor,
+                            pageCount: note.pageCount,
+                            pdfURL: note.hasPDF ? store.pdfURL(for: note.id) : nil,
+                            pencilOnly: pencilOnly,
+                            toolMode: toolMode,
+                            penColorHex: penColorHex,
+                            penWidth: penWidth,
+                            highlighterColorHex: highlighterColorHex,
+                            highlighterWidth: highlighterWidth,
+                            overlays: overlays,
+                            loadDrawing: { store.loadDrawing(for: note.id) },
+                            loadImage: { filename in store.loadInsertedImage(filename: filename, for: note.id) },
+                            controller: canvasController,
+                            onDrawingChanged: { updatedDrawing in
+                                store.saveDrawing(updatedDrawing, for: note.id)
+                            },
+                            onOverlaysChanged: { updatedOverlays in
+                                overlays = updatedOverlays
+                                store.saveOverlays(updatedOverlays, for: note.id)
+                            },
+                            onCanvasTappedForText: { point in
+                                addTextBox(at: point, note: note)
+                            },
+                            onRegionCaptured: { image in
+                                toolMode = .pen
+                                capturedAIImage = CapturedAIImage(image: image)
+                            }
+                        )
+                        .ignoresSafeArea(.container, edges: .bottom)
+
+                        if showPageManager {
+                            pageManagerDrawer(for: note)
+                                .transition(.move(edge: .trailing))
                         }
-                        .help(isSnipMode ? "Thoát chế độ khoanh vùng" : "Khoanh vùng copy & hỏi AI")
-
-                        Button {
-                            pencilOnly.toggle()
-                        } label: {
-                            Image(systemName: pencilOnly ? "pencil.tip.crop.circle.fill" : "hand.draw")
-                                .foregroundStyle(pencilOnly ? Color.accentColor : Color.orange)
+                    }
+                }
+                .background(Color(.systemGroupedBackground))
+                .onAppear {
+                    overlays = store.loadOverlays(for: note.id)
+                    audioService.configure(url: store.audioURL(for: note.id))
+                    showAudioBar = audioService.hasRecording
+                    if note.paperColor.isDark && penColorHex == "#1C1C1E" {
+                        penColorHex = "#FFFFFF"
+                    }
+                }
+                .onDisappear {
+                    audioService.stopAll()
+                }
+                .onChange(of: selectedPhotoItem) { newItem in
+                    guard let newItem else { return }
+                    Task {
+                        if let data = try? await newItem.loadTransferable(type: Data.self),
+                           let uiImage = UIImage(data: data) {
+                            let center = canvasController.visibleCenterPointInCanvas()
+                            if let saved = store.saveInsertedImage(uiImage, for: note.id, at: center) {
+                                overlays.images.append(saved)
+                                store.saveOverlays(overlays, for: note.id)
+                                toolMode = .hand
+                            }
                         }
-                        .help(pencilOnly ? "Chỉ vẽ bằng Apple Pencil (ngón tay để cuộn)" : "Vẽ bằng cả ngón tay & Apple Pencil")
-
-                        Button {
-                            canvasController.toggleToolPicker()
-                        } label: {
-                            Image(systemName: canvasController.isToolPickerVisible ? "pencil.and.outline" : "pencil.slash")
-                        }
-                        .help("Ẩn / hiện hộp bút")
-
-                        Button {
-                            addPage(to: note)
-                        } label: {
-                            Image(systemName: "doc.badge.plus")
-                        }
-                        .help("Thêm trang mới")
-
-                        Menu {
-                            Button {
-                                draftTitle = note.title
-                                showRenameAlert = true
-                            } label: {
-                                Label("Đổi tên ghi chú", systemImage: "pencil")
-                            }
-
-                            Menu {
-                                ForEach(PaperTemplate.allCases) { tpl in
-                                    Button {
-                                        var updated = note
-                                        updated.template = tpl
-                                        store.updateNote(updated)
-                                    } label: {
-                                        if note.template == tpl {
-                                            Label(tpl.displayName, systemImage: "checkmark")
-                                        } else {
-                                            Label(tpl.displayName, systemImage: tpl.systemImage)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label("Mẫu giấy (\(note.template.displayName))", systemImage: "doc.plaintext")
-                            }
-
-                            Menu {
-                                Button {
-                                    var updated = note
-                                    updated.subjectId = nil
-                                    store.updateNote(updated)
-                                } label: {
-                                    Label("Chưa phân loại", systemImage: note.subjectId == nil ? "checkmark" : "tray")
-                                }
-
-                                ForEach(store.subjects) { subject in
-                                    Button {
-                                        var updated = note
-                                        updated.subjectId = subject.id
-                                        store.updateNote(updated)
-                                    } label: {
-                                        Label(subject.name, systemImage: note.subjectId == subject.id ? "checkmark" : subject.icon)
-                                    }
-                                }
-                            } label: {
-                                Label("Chuyển thư mục", systemImage: "folder")
-                            }
-
-                            Divider()
-
-                            Button {
-                                canvasController.resetZoom()
-                            } label: {
-                                Label("Vừa chiều ngang trang", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
-                            }
-
-                            Button {
-                                exportPDF(for: note)
-                            } label: {
-                                Label("Xuất & chia sẻ PDF", systemImage: "square.and.arrow.up")
-                            }
-
-                            Divider()
-
-                            Button(role: .destructive) {
-                                showClearConfirm = true
-                            } label: {
-                                Label("Xóa toàn bộ nét viết", systemImage: "trash")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
+                        selectedPhotoItem = nil
                     }
                 }
                 .alert("Đổi tên ghi chú", isPresented: $showRenameAlert) {
@@ -202,27 +153,642 @@ struct NoteEditorView: View {
                 .sheet(item: $capturedAIImage) { item in
                     AskAISheetView(capturedImage: item.image)
                 }
-                .alert("Không thể xuất PDF", isPresented: Binding(
-                    get: { exportErrorMessage != nil },
-                    set: { if !$0 { exportErrorMessage = nil } }
+                .alert("Thông báo", isPresented: Binding(
+                    get: { exportErrorMessage != nil || audioService.errorMessage != nil },
+                    set: {
+                        if !$0 {
+                            exportErrorMessage = nil
+                            audioService.errorMessage = nil
+                        }
+                    }
                 )) {
                     Button("Đóng", role: .cancel) {}
                 } message: {
-                    Text(exportErrorMessage ?? "")
+                    Text(exportErrorMessage ?? audioService.errorMessage ?? "")
                 }
             } else {
-                ContentUnavailablePlaceholder(
-                    title: "Chưa chọn ghi chú",
-                    subtitle: "Chọn một ghi chú ở danh sách bên trái hoặc tạo mới để bắt đầu viết bằng Apple Pencil."
-                )
+                VStack(spacing: 12) {
+                    Text("Không tìm thấy ghi chú")
+                    Button("Quay lại thư viện", action: onClose)
+                        .buttonStyle(.borderedProminent)
+                }
             }
         }
     }
 
-    private func addPage(to note: NoteItem) {
-        var updated = note
-        updated.pageCount += 1
-        store.updateNote(updated)
+    // MARK: - Notability-style Top Bar & Center Floating Tool Pill
+
+    private func notabilityTopBar(for note: NoteItem) -> some View {
+        HStack(spacing: 10) {
+            // Left controls
+            HStack(spacing: 6) {
+                Button(action: onClose) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
+                        Text("Thư viện")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(.secondarySystemFill))
+                    .clipShape(Capsule())
+                }
+
+                Button {
+                    exportPDF(for: note)
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.body)
+                        .frame(width: 34, height: 34)
+                }
+                .help("Xuất & chia sẻ PDF")
+
+                Button {
+                    canvasController.undo()
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.body)
+                        .frame(width: 32, height: 32)
+                }
+                .disabled(!canvasController.canUndo)
+
+                Button {
+                    canvasController.redo()
+                } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                        .font(.body)
+                        .frame(width: 32, height: 32)
+                }
+                .disabled(!canvasController.canRedo)
+            }
+
+            Spacer(minLength: 4)
+
+            // Center Floating Notability Pill Toolbar
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    // Pen
+                    toolPillButton(
+                        icon: "pencil.tip",
+                        isActive: toolMode == .pen,
+                        activeTint: Color(hex: penColorHex == "#FFFFFF" ? "#007AFF" : penColorHex)
+                    ) {
+                        if toolMode == .pen {
+                            showPenPopover = true
+                        } else {
+                            toolMode = .pen
+                        }
+                    }
+                    .popover(isPresented: $showPenPopover) {
+                        penSettingsPopover
+                    }
+
+                    // Highlighter
+                    toolPillButton(
+                        icon: "highlighter",
+                        isActive: toolMode == .highlighter,
+                        activeTint: Color(hex: highlighterColorHex)
+                    ) {
+                        if toolMode == .highlighter {
+                            showHighlighterPopover = true
+                        } else {
+                            toolMode = .highlighter
+                        }
+                    }
+                    .popover(isPresented: $showHighlighterPopover) {
+                        highlighterSettingsPopover
+                    }
+
+                    // Eraser
+                    toolPillButton(
+                        icon: "eraser.fill",
+                        isActive: toolMode == .eraserObject || toolMode == .eraserPixel,
+                        activeTint: .pink
+                    ) {
+                        if toolMode == .eraserObject || toolMode == .eraserPixel {
+                            showEraserPopover = true
+                        } else {
+                            toolMode = .eraserObject
+                        }
+                    }
+                    .popover(isPresented: $showEraserPopover) {
+                        eraserSettingsPopover
+                    }
+
+                    // Lasso
+                    toolPillButton(
+                        icon: "lasso",
+                        isActive: toolMode == .lasso,
+                        activeTint: .blue
+                    ) {
+                        toolMode = .lasso
+                    }
+
+                    // Text Box
+                    toolPillButton(
+                        icon: "t.square",
+                        isActive: toolMode == .text,
+                        activeTint: .blue
+                    ) {
+                        toolMode = .text
+                    }
+
+                    // Insert Photo
+                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 38, height: 34)
+                    }
+                    .help("Chèn ảnh vào trang")
+
+                    // Hand / Pan
+                    toolPillButton(
+                        icon: "hand.raised.fill",
+                        isActive: toolMode == .hand,
+                        activeTint: .teal
+                    ) {
+                        toolMode = .hand
+                    }
+
+                    Divider()
+                        .frame(height: 20)
+                        .padding(.horizontal, 2)
+
+                    // Snip & Ask AI
+                    toolPillButton(
+                        icon: toolMode == .snipAI ? "xmark" : "sparkles",
+                        isActive: toolMode == .snipAI,
+                        activeTint: .purple
+                    ) {
+                        toolMode = (toolMode == .snipAI) ? .pen : .snipAI
+                    }
+                    .help("Khoanh vùng copy & hỏi AI")
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(.regularMaterial)
+                .clipShape(Capsule())
+                .shadow(color: .black.opacity(0.08), radius: 6, x: 0, y: 2)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            Spacer(minLength: 4)
+
+            // Right controls: Mic, Paper Settings, Page Manager
+            HStack(spacing: 6) {
+                Button {
+                    audioService.toggleRecording { saved in
+                        if saved {
+                            store.setHasAudio(true, for: note.id)
+                            showAudioBar = true
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: audioService.isRecording ? "stop.circle.fill" : "mic.fill")
+                            .foregroundStyle(audioService.isRecording ? .red : (audioService.hasRecording ? .blue : .primary))
+                        if audioService.isRecording {
+                            Text(AudioRecorderService.formatTime(audioService.currentTime))
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .padding(.horizontal, audioService.isRecording ? 8 : 6)
+                    .frame(height: 34)
+                    .background(audioService.isRecording ? Color.red.opacity(0.12) : Color.clear)
+                    .clipShape(Capsule())
+                }
+                .help("Ghi âm bài giảng")
+
+                if audioService.hasRecording && !audioService.isRecording {
+                    Button {
+                        withAnimation { showAudioBar.toggle() }
+                    } label: {
+                        Image(systemName: "waveform")
+                            .foregroundStyle(showAudioBar ? .blue : .secondary)
+                            .frame(width: 30, height: 34)
+                    }
+                    .help("Hiện / ẩn thanh phát ghi âm")
+                }
+
+                Button {
+                    showPaperPopover = true
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .frame(width: 34, height: 34)
+                }
+                .popover(isPresented: $showPaperPopover) {
+                    paperAndNoteSettingsPopover(for: note)
+                }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showPageManager.toggle()
+                    }
+                } label: {
+                    Image(systemName: showPageManager ? "sidebar.right" : "rectangle.stack")
+                        .font(.body)
+                        .foregroundStyle(showPageManager ? .blue : .primary)
+                        .frame(width: 34, height: 34)
+                }
+                .help("Quản lý trang")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(.systemBackground))
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    private func toolPillButton(
+        icon: String,
+        isActive: Bool,
+        activeTint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: isActive ? .bold : .medium))
+                .foregroundStyle(isActive ? .white : (icon == "sparkles" ? .purple : .primary))
+                .frame(width: 38, height: 34)
+                .background(isActive ? activeTint : Color.clear)
+                .clipShape(Capsule())
+        }
+    }
+
+    // MARK: - Audio Playback Bar
+
+    private func audioControlBar(for note: NoteItem) -> some View {
+        HStack(spacing: 12) {
+            if audioService.isRecording {
+                Circle()
+                    .fill(.red)
+                    .frame(width: 10, height: 10)
+                Text("Đang ghi âm bài giảng...")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(AudioRecorderService.formatTime(audioService.currentTime))
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                Button("Dừng") {
+                    audioService.stopRecording()
+                    if audioService.hasRecording {
+                        store.setHasAudio(true, for: note.id)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+            } else if audioService.hasRecording {
+                Button {
+                    audioService.togglePlayback()
+                } label: {
+                    Image(systemName: audioService.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.blue)
+                }
+
+                Text(AudioRecorderService.formatTime(audioService.currentTime))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+
+                Slider(
+                    value: Binding(
+                        get: { audioService.currentTime },
+                        set: { audioService.seek(to: $0) }
+                    ),
+                    in: 0...max(1, audioService.duration)
+                )
+                .tint(.blue)
+
+                Text(AudioRecorderService.formatTime(audioService.duration))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+
+                Button {
+                    audioService.cyclePlaybackRate()
+                } label: {
+                    Text(String(format: "%.2gx", audioService.playbackRate))
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.blue.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+
+                Button(role: .destructive) {
+                    audioService.stopAll()
+                    store.deleteAudio(for: note.id)
+                    audioService.refreshFileStatus()
+                    showAudioBar = false
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.subheadline)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(.secondarySystemBackground))
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    // MARK: - Tool Popovers
+
+    private var penSettingsPopover: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Cài đặt Bút viết")
+                .font(.headline)
+
+            HStack(spacing: 10) {
+                ForEach(SubjectPalette.inkColors, id: \.self) { hex in
+                    Circle()
+                        .fill(Color(hex: hex))
+                        .frame(width: 30, height: 30)
+                        .overlay {
+                            Circle()
+                                .strokeBorder(hex == "#FFFFFF" ? Color.gray : Color.clear, lineWidth: 1)
+                            if penColorHex == hex {
+                                Circle()
+                                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                                    .padding(-3)
+                            }
+                        }
+                        .onTapGesture {
+                            penColorHex = hex
+                            toolMode = .pen
+                        }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Độ dày nét")
+                        .font(.subheadline)
+                    Spacer()
+                    Text(String(format: "%.1f pt", penWidth))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $penWidth, in: 1.0...12.0, step: 0.5)
+            }
+        }
+        .padding(16)
+        .frame(width: 290)
+    }
+
+    private var highlighterSettingsPopover: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Bút dạ quang (Highlighter)")
+                .font(.headline)
+
+            HStack(spacing: 12) {
+                ForEach(SubjectPalette.highlighterColors, id: \.self) { hex in
+                    Circle()
+                        .fill(Color(hex: hex))
+                        .frame(width: 32, height: 32)
+                        .overlay {
+                            if highlighterColorHex == hex {
+                                Circle()
+                                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                                    .padding(-3)
+                            }
+                        }
+                        .onTapGesture {
+                            highlighterColorHex = hex
+                            toolMode = .highlighter
+                        }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Độ rộng nét")
+                        .font(.subheadline)
+                    Spacer()
+                    Text("\(Int(highlighterWidth)) pt")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $highlighterWidth, in: 10...36, step: 2)
+            }
+        }
+        .padding(16)
+        .frame(width: 260)
+    }
+
+    private var eraserSettingsPopover: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Chế độ Tẩy")
+                .font(.headline)
+
+            Picker("Kiểu tẩy", selection: $toolMode) {
+                Text("Tẩy nguyên nét").tag(EditorToolMode.eraserObject)
+                Text("Tẩy từng phần").tag(EditorToolMode.eraserPixel)
+            }
+            .pickerStyle(.segmented)
+
+            Divider()
+
+            Button(role: .destructive) {
+                showEraserPopover = false
+                showClearConfirm = true
+            } label: {
+                Label("Xóa toàn bộ nét viết", systemImage: "trash")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(16)
+        .frame(width: 250)
+    }
+
+    private func paperAndNoteSettingsPopover(for note: NoteItem) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(note.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+                Button("Đổi tên") {
+                    showPaperPopover = false
+                    draftTitle = note.title
+                    showRenameAlert = true
+                }
+                .font(.caption.weight(.semibold))
+            }
+
+            Divider()
+
+            Toggle(isOn: $pencilOnly) {
+                Label("Chỉ vẽ bằng Apple Pencil", systemImage: "pencil.tip.crop.circle")
+                    .font(.subheadline)
+            }
+
+            Button {
+                canvasController.toggleSystemToolPicker()
+            } label: {
+                Label(
+                    canvasController.isSystemToolPickerVisible ? "Ẩn hộp bút Apple (Thước kẻ)" : "Hiện hộp bút Apple (Thước kẻ)",
+                    systemImage: "ruler"
+                )
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+
+            Divider()
+
+            Text("Màu nền giấy")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 12) {
+                ForEach(PaperColor.allCases) { color in
+                    VStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(color.swiftUIColor)
+                            .frame(width: 44, height: 34)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(note.paperColor == color ? Color.blue : Color.gray.opacity(0.35), lineWidth: note.paperColor == color ? 2.5 : 1)
+                            )
+                        Text(color.displayName)
+                            .font(.caption2)
+                            .lineLimit(1)
+                    }
+                    .onTapGesture {
+                        var updated = note
+                        updated.paperColor = color
+                        store.updateNote(updated)
+                        if color.isDark && penColorHex == "#1C1C1E" {
+                            penColorHex = "#FFFFFF"
+                        } else if !color.isDark && penColorHex == "#FFFFFF" {
+                            penColorHex = "#1C1C1E"
+                        }
+                    }
+                }
+            }
+
+            Text("Mẫu giấy")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(PaperTemplate.allCases) { tpl in
+                    Button {
+                        var updated = note
+                        updated.template = tpl
+                        store.updateNote(updated)
+                    } label: {
+                        Label(tpl.displayName, systemImage: tpl.systemImage)
+                            .font(.caption.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(note.template == tpl ? Color.blue.opacity(0.15) : Color(.secondarySystemFill))
+                            .foregroundStyle(note.template == tpl ? .blue : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+
+            Divider()
+
+            Button {
+                showPaperPopover = false
+                canvasController.resetZoom()
+            } label: {
+                Label("Vừa chiều ngang trang", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(16)
+        .frame(width: 280)
+    }
+
+    // MARK: - Right Page Manager Drawer
+
+    private func pageManagerDrawer(for note: NoteItem) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Trang (\(note.pageCount))")
+                    .font(.subheadline.weight(.bold))
+                Spacer()
+                Button {
+                    var updated = note
+                    updated.pageCount += 1
+                    store.updateNote(updated)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        canvasController.scrollToPage(updated.pageCount - 1)
+                    }
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .foregroundStyle(.blue)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(0..<note.pageCount, id: \.self) { index in
+                        Button {
+                            canvasController.scrollToPage(index)
+                        } label: {
+                            VStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(note.paperColor.swiftUIColor)
+                                    .frame(width: 96, height: 128)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .strokeBorder(Color.secondary.opacity(0.3), lineWidth: 1)
+                                    )
+                                    .overlay {
+                                        Text("\(index + 1)")
+                                            .font(.title3.weight(.semibold))
+                                            .foregroundStyle(note.paperColor.isDark ? .white.opacity(0.7) : .secondary)
+                                    }
+                                    .shadow(color: .black.opacity(0.06), radius: 3, x: 0, y: 1)
+
+                                Text("Trang \(index + 1)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 12)
+            }
+        }
+        .frame(width: 148)
+        .background(Color(.systemBackground))
+        .overlay(alignment: .leading) {
+            Divider()
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func addTextBox(at point: CGPoint, note: NoteItem) {
+        let colorHex = note.paperColor.isDark ? "#FFFFFF" : "#1C1C1E"
+        let newBox = NoteTextBox(
+            text: "Nhập văn bản...",
+            x: Double(max(30, point.x - 100)),
+            y: Double(max(30, point.y - 24)),
+            width: 260,
+            fontSize: 20,
+            colorHex: colorHex
+        )
+        overlays.textBoxes.append(newBox)
+        store.saveOverlays(overlays, for: note.id)
     }
 
     private func exportPDF(for note: NoteItem) {
@@ -232,35 +798,17 @@ struct NoteEditorView: View {
             let url = try PDFExporter.exportNoteToPDF(
                 title: note.title,
                 drawing: drawing,
+                overlays: overlays,
                 template: note.template,
+                paperColor: note.paperColor,
                 pageCount: note.pageCount,
-                sourcePDFURL: note.hasPDF ? store.pdfURL(for: note.id) : nil
+                sourcePDFURL: note.hasPDF ? store.pdfURL(for: note.id) : nil,
+                loadImage: { filename in store.loadInsertedImage(filename: filename, for: note.id) }
             )
             exportedPDFURL = url
             showShareSheet = true
         } catch {
             exportErrorMessage = error.localizedDescription
         }
-    }
-}
-
-struct ContentUnavailablePlaceholder: View {
-    let title: String
-    let subtitle: String
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "pencil.and.outline")
-                .font(.system(size: 52))
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.title2.weight(.semibold))
-            Text(subtitle)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 340)
-        }
-        .padding()
     }
 }

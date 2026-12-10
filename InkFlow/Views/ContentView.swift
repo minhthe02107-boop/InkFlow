@@ -5,13 +5,19 @@ struct ContentView: View {
     @EnvironmentObject private var store: NoteStore
 
     @State private var sidebarSelection: SidebarSelection? = .allNotes
-    @State private var selectedNoteId: UUID?
+    @State private var openedNoteId: UUID?
     @State private var searchText: String = ""
+    @State private var isGridView: Bool = true
     @State private var showNewSubjectSheet: Bool = false
+    @State private var showNewDividerAlert: Bool = false
+    @State private var draftDividerName: String = ""
     @State private var showPDFImporter: Bool = false
     @State private var importErrorMessage: String?
     @State private var subjectToRename: Subject?
     @State private var draftSubjectName: String = ""
+    @State private var noteToRename: NoteItem?
+    @State private var draftNoteTitle: String = ""
+    @State private var expandedDividers: Set<UUID> = []
 
     private var currentSelection: SidebarSelection {
         sidebarSelection ?? .allNotes
@@ -32,37 +38,55 @@ struct ContentView: View {
         switch currentSelection {
         case .allNotes:
             return "Tất cả ghi chú"
+        case .recent:
+            return "Gần đây"
+        case .favorites:
+            return "Yêu thích"
         case .unfiled:
             return "Chưa phân loại"
         case .subject(let id):
-            return store.subjects.first(where: { $0.id == id })?.name ?? "Thư mục"
+            return store.subjects.first(where: { $0.id == id })?.name ?? "Môn học"
         }
     }
 
     var body: some View {
-        NavigationSplitView {
-            sidebarView
-        } content: {
-            notesListView
-        } detail: {
-            if let selectedNoteId {
-                NoteEditorView(noteId: selectedNoteId)
+        Group {
+            if let noteId = openedNoteId {
+                NoteEditorView(noteId: noteId) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        openedNoteId = nil
+                    }
+                }
+                .transition(.opacity)
             } else {
-                ContentUnavailablePlaceholder(
-                    title: "Chào mừng đến với InkFlow",
-                    subtitle: "Chọn một ghi chú hoặc bấm nút tạo mới ở góc trên để viết bằng Apple Pencil."
-                )
+                NavigationSplitView {
+                    sidebarView
+                } detail: {
+                    libraryDetailView
+                }
             }
         }
         .onAppear {
-            if selectedNoteId == nil {
-                selectedNoteId = store.notes.first?.id
+            if expandedDividers.isEmpty {
+                expandedDividers = Set(store.dividers.map { $0.id })
             }
         }
         .sheet(isPresented: $showNewSubjectSheet) {
-            NewSubjectSheet { name, colorHex, icon in
-                let created = store.createSubject(name: name, colorHex: colorHex, icon: icon)
+            NewSubjectSheet(dividers: store.dividers) { name, dividerId, colorHex, icon in
+                let created = store.createSubject(name: name, dividerId: dividerId, colorHex: colorHex, icon: icon)
+                if let dividerId {
+                    expandedDividers.insert(dividerId)
+                }
                 sidebarSelection = .subject(created.id)
+            }
+        }
+        .alert("Tạo nhóm mới (Divider)", isPresented: $showNewDividerAlert) {
+            TextField("Ví dụ: Học kỳ 1, Dự án 2026...", text: $draftDividerName)
+            Button("Hủy", role: .cancel) { draftDividerName = "" }
+            Button("Tạo") {
+                let div = store.createDivider(name: draftDividerName)
+                expandedDividers.insert(div.id)
+                draftDividerName = ""
             }
         }
         .fileImporter(
@@ -75,7 +99,7 @@ struct ContentView: View {
                 guard let url = urls.first else { return }
                 do {
                     let imported = try store.importPDF(from: url, subjectId: currentSubjectIdForCreation)
-                    selectedNoteId = imported.id
+                    openedNoteId = imported.id
                 } catch {
                     importErrorMessage = error.localizedDescription
                 }
@@ -91,11 +115,11 @@ struct ContentView: View {
         } message: {
             Text(importErrorMessage ?? "")
         }
-        .alert("Đổi tên thư mục", isPresented: Binding(
+        .alert("Đổi tên môn học", isPresented: Binding(
             get: { subjectToRename != nil },
             set: { if !$0 { subjectToRename = nil } }
         )) {
-            TextField("Tên thư mục", text: $draftSubjectName)
+            TextField("Tên môn học", text: $draftSubjectName)
             Button("Hủy", role: .cancel) { subjectToRename = nil }
             Button("Lưu") {
                 if let subject = subjectToRename {
@@ -104,136 +128,320 @@ struct ContentView: View {
                 subjectToRename = nil
             }
         }
+        .alert("Đổi tên ghi chú", isPresented: Binding(
+            get: { noteToRename != nil },
+            set: { if !$0 { noteToRename = nil } }
+        )) {
+            TextField("Tên ghi chú", text: $draftNoteTitle)
+            Button("Hủy", role: .cancel) { noteToRename = nil }
+            Button("Lưu") {
+                if var note = noteToRename {
+                    let trimmed = draftNoteTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        note.title = trimmed
+                        store.updateNote(note)
+                    }
+                }
+                noteToRename = nil
+            }
+        }
     }
 
-    // MARK: - Sidebar
+    // MARK: - Notability-style Left Sidebar
 
     private var sidebarView: some View {
         List(selection: $sidebarSelection) {
-            Section("Thư viện") {
-                NavigationLink(value: SidebarSelection.allNotes) {
-                    Label {
-                        HStack {
-                            Text("Tất cả ghi chú")
-                            Spacer()
-                            Text("\(store.notes.count)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "tray.full.fill")
-                            .foregroundStyle(Color.accentColor)
-                    }
-                }
+            Section {
+                sidebarRow(
+                    title: "Tất cả ghi chú",
+                    icon: "doc.on.doc.fill",
+                    color: .blue,
+                    count: store.notes.count,
+                    value: .allNotes
+                )
+                sidebarRow(
+                    title: "Gần đây",
+                    icon: "clock.fill",
+                    color: .teal,
+                    count: min(20, store.notes.count),
+                    value: .recent
+                )
+                sidebarRow(
+                    title: "Yêu thích",
+                    icon: "star.fill",
+                    color: .orange,
+                    count: store.notes.filter { $0.isFavorite }.count,
+                    value: .favorites
+                )
+                sidebarRow(
+                    title: "Chưa phân loại",
+                    icon: "tray.fill",
+                    color: .gray,
+                    count: store.notes.filter { $0.subjectId == nil }.count,
+                    value: .unfiled
+                )
+            }
 
-                NavigationLink(value: SidebarSelection.unfiled) {
-                    Label {
+            // Dividers with nested Subjects
+            ForEach(store.dividers) { divider in
+                let childSubjects = store.subjects.filter { $0.dividerId == divider.id }
+                Section {
+                    DisclosureGroup(
+                        isExpanded: Binding(
+                            get: { expandedDividers.contains(divider.id) },
+                            set: { isOpen in
+                                if isOpen { expandedDividers.insert(divider.id) }
+                                else { expandedDividers.remove(divider.id) }
+                            }
+                        )
+                    ) {
+                        ForEach(childSubjects) { subject in
+                            subjectRow(subject)
+                        }
+                    } label: {
                         HStack {
-                            Text("Chưa phân loại")
+                            Text(divider.name)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.primary)
                             Spacer()
-                            Text("\(store.notes.filter { $0.subjectId == nil }.count)")
-                                .font(.caption)
+                            Text("\(childSubjects.count)")
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                    } icon: {
-                        Image(systemName: "tray")
-                            .foregroundStyle(.secondary)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                store.deleteDivider(id: divider.id)
+                            } label: {
+                                Label("Xóa nhóm", systemImage: "trash")
+                            }
+                        }
                     }
                 }
             }
 
-            Section("Môn học / Thư mục") {
-                ForEach(store.subjects) { subject in
-                    NavigationLink(value: SidebarSelection.subject(subject.id)) {
-                        Label {
-                            HStack {
-                                Text(subject.name)
-                                Spacer()
-                                Text("\(store.notes.filter { $0.subjectId == subject.id }.count)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: subject.icon)
-                                .foregroundStyle(subject.color)
-                        }
-                    }
-                    .contextMenu {
-                        Button {
-                            draftSubjectName = subject.name
-                            subjectToRename = subject
-                        } label: {
-                            Label("Đổi tên", systemImage: "pencil")
-                        }
-
-                        Button(role: .destructive) {
-                            if sidebarSelection == .subject(subject.id) {
-                                sidebarSelection = .allNotes
-                            }
-                            store.deleteSubject(id: subject.id)
-                        } label: {
-                            Label("Xóa thư mục", systemImage: "trash")
-                        }
+            // Standalone subjects not in any divider
+            let ungroupedSubjects = store.subjects.filter { $0.dividerId == nil }
+            if !ungroupedSubjects.isEmpty {
+                Section("Môn học khác") {
+                    ForEach(ungroupedSubjects) { subject in
+                        subjectRow(subject)
                     }
                 }
             }
         }
+        .listStyle(.sidebar)
         .navigationTitle("InkFlow")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    showNewSubjectSheet = true
+                Menu {
+                    Button {
+                        showNewSubjectSheet = true
+                    } label: {
+                        Label("Thêm môn học (Subject)", systemImage: "folder.badge.plus")
+                    }
+
+                    Button {
+                        draftDividerName = ""
+                        showNewDividerAlert = true
+                    } label: {
+                        Label("Thêm nhóm (Divider)", systemImage: "rectangle.stack.badge.plus")
+                    }
                 } label: {
-                    Image(systemName: "folder.badge.plus")
+                    Image(systemName: "plus.circle.fill")
+                        .font(.title3)
                 }
-                .help("Thêm thư mục mới")
             }
         }
     }
 
-    // MARK: - Notes List
+    private func sidebarRow(
+        title: String,
+        icon: String,
+        color: Color,
+        count: Int,
+        value: SidebarSelection
+    ) -> some View {
+        NavigationLink(value: value) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .foregroundStyle(color)
+                    .frame(width: 22)
+                Text(title)
+                    .font(.body)
+                Spacer()
+                Text("\(count)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
 
-    private var notesListView: some View {
-        List(selection: $selectedNoteId) {
+    private func subjectRow(_ subject: Subject) -> some View {
+        NavigationLink(value: SidebarSelection.subject(subject.id)) {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(subject.color)
+                    .frame(width: 10, height: 10)
+                Image(systemName: subject.icon)
+                    .foregroundStyle(subject.color)
+                    .font(.subheadline)
+                Text(subject.name)
+                    .lineLimit(1)
+                Spacer()
+                Text("\(store.notes.filter { $0.subjectId == subject.id }.count)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .contextMenu {
+            Button {
+                draftSubjectName = subject.name
+                subjectToRename = subject
+            } label: {
+                Label("Đổi tên", systemImage: "pencil")
+            }
+
+            Button(role: .destructive) {
+                if sidebarSelection == .subject(subject.id) {
+                    sidebarSelection = .allNotes
+                }
+                store.deleteSubject(id: subject.id)
+            } label: {
+                Label("Xóa môn học", systemImage: "trash")
+            }
+        }
+    }
+
+    // MARK: - Right Library Area (Card Grid or List)
+
+    private var libraryDetailView: some View {
+        Group {
             if displayedNotes.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "note.text")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
+                VStack(spacing: 14) {
+                    Image(systemName: "note.text.badge.plus")
+                        .font(.system(size: 56))
+                        .foregroundStyle(.blue.opacity(0.75))
                     Text("Chưa có ghi chú nào")
-                        .font(.headline)
-                    Text("Bấm nút + để tạo sổ ghi chú hoặc nhập file PDF.")
-                        .font(.caption)
+                        .font(.title2.weight(.semibold))
+                    Text("Bấm nút Tạo mới ở góc trên phải hoặc nhập file PDF để bắt đầu viết bằng Apple Pencil.")
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 40)
-                .listRowBackground(Color.clear)
-            } else {
-                ForEach(displayedNotes) { note in
-                    NoteRowView(
-                        note: note,
-                        subject: store.subjects.first(where: { $0.id == note.subjectId })
-                    )
-                    .tag(note.id)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) {
-                            if selectedNoteId == note.id {
-                                selectedNoteId = nil
-                            }
-                            store.deleteNote(id: note.id)
+                        .frame(maxWidth: 340)
+
+                    HStack(spacing: 12) {
+                        Button {
+                            let created = store.createNote(subjectId: currentSubjectIdForCreation, template: .lined)
+                            openedNoteId = created.id
                         } label: {
-                            Label("Xóa", systemImage: "trash")
+                            Label("Tạo ghi chú mới", systemImage: "square.and.pencil")
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button {
+                            showPDFImporter = true
+                        } label: {
+                            Label("Nhập PDF", systemImage: "doc.badge.arrow.up")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemGroupedBackground))
+            } else if isGridView {
+                ScrollView {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 185, maximum: 235), spacing: 20)],
+                        spacing: 22
+                    ) {
+                        ForEach(displayedNotes) { note in
+                            NoteThumbnailCard(
+                                note: note,
+                                subject: store.subjects.first(where: { $0.id == note.subjectId }),
+                                thumbnail: store.loadThumbnail(for: note.id),
+                                onOpen: {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        openedNoteId = note.id
+                                    }
+                                },
+                                onToggleFavorite: {
+                                    store.toggleFavorite(noteId: note.id)
+                                }
+                            )
+                            .contextMenu { noteContextMenu(for: note) }
+                        }
+                    }
+                    .padding(20)
+                }
+                .background(Color(.systemGroupedBackground))
+            } else {
+                List {
+                    ForEach(displayedNotes) { note in
+                        Button {
+                            openedNoteId = note.id
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: note.hasPDF ? "doc.richtext.fill" : note.template.systemImage)
+                                    .foregroundStyle(note.hasPDF ? .red : .blue)
+                                    .font(.title3)
+                                    .frame(width: 28)
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(note.title)
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    HStack(spacing: 8) {
+                                        Text(note.updatedAt, style: .date)
+                                        Text("•")
+                                        Text("\(note.pageCount) trang")
+                                        if note.hasAudio {
+                                            Image(systemName: "waveform")
+                                                .foregroundStyle(.blue)
+                                        }
+                                        if let subject = store.subjects.first(where: { $0.id == note.subjectId }) {
+                                            Text("•")
+                                            Text(subject.name)
+                                                .foregroundStyle(subject.color)
+                                        }
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                }
+
+                                Spacer()
+
+                                if note.isFavorite {
+                                    Image(systemName: "star.fill")
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .contextMenu { noteContextMenu(for: note) }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                store.deleteNote(id: note.id)
+                            } label: {
+                                Label("Xóa", systemImage: "trash")
+                            }
                         }
                     }
                 }
             }
         }
-        .searchable(text: $searchText, prompt: "Tìm ghi chú...")
+        .searchable(text: $searchText, prompt: "Tìm kiếm ghi chú...")
         .navigationTitle(listTitle)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button {
+                    withAnimation { isGridView.toggle() }
+                } label: {
+                    Image(systemName: isGridView ? "list.bullet" : "square.grid.2x2")
+                }
+                .help(isGridView ? "Xem dạng danh sách" : "Xem dạng lưới thẻ")
+
                 Button {
                     showPDFImporter = true
                 } label: {
@@ -242,61 +450,219 @@ struct ContentView: View {
                 .help("Nhập file PDF")
 
                 Menu {
-                    ForEach(PaperTemplate.allCases) { tpl in
+                    Section("Giấy sáng") {
+                        ForEach(PaperTemplate.allCases) { tpl in
+                            Button {
+                                let created = store.createNote(
+                                    subjectId: currentSubjectIdForCreation,
+                                    template: tpl,
+                                    paperColor: .white
+                                )
+                                openedNoteId = created.id
+                            } label: {
+                                Label("Giấy trắng — \(tpl.displayName)", systemImage: tpl.systemImage)
+                            }
+                        }
+                    }
+                    Section("Giấy dịu mắt / Nền tối") {
                         Button {
                             let created = store.createNote(
                                 subjectId: currentSubjectIdForCreation,
-                                template: tpl
+                                template: .lined,
+                                paperColor: .cream
                             )
-                            selectedNoteId = created.id
+                            openedNoteId = created.id
                         } label: {
-                            Label("Tạo sổ \(tpl.displayName)", systemImage: tpl.systemImage)
+                            Label("Giấy kem kẻ ngang", systemImage: "sun.haze")
+                        }
+                        Button {
+                            let created = store.createNote(
+                                subjectId: currentSubjectIdForCreation,
+                                template: .dotted,
+                                paperColor: .dark
+                            )
+                            openedNoteId = created.id
+                        } label: {
+                            Label("Giấy tối (Dark Mode)", systemImage: "moon.fill")
                         }
                     }
                 } label: {
-                    Image(systemName: "square.and.pencil")
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.and.pencil")
+                        Text("Mới")
+                            .fontWeight(.semibold)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.blue)
+                    .foregroundStyle(.white)
+                    .clipShape(Capsule())
                 } primaryAction: {
                     let created = store.createNote(
                         subjectId: currentSubjectIdForCreation,
-                        template: .lined
+                        template: .lined,
+                        paperColor: .white
                     )
-                    selectedNoteId = created.id
+                    openedNoteId = created.id
                 }
-                .help("Tạo ghi chú mới")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func noteContextMenu(for note: NoteItem) -> some View {
+        Button {
+            store.toggleFavorite(noteId: note.id)
+        } label: {
+            Label(note.isFavorite ? "Bỏ yêu thích" : "Đánh dấu yêu thích", systemImage: note.isFavorite ? "star.slash" : "star.fill")
+        }
+
+        Button {
+            draftNoteTitle = note.title
+            noteToRename = note
+        } label: {
+            Label("Đổi tên", systemImage: "pencil")
+        }
+
+        Menu {
+            Button {
+                var updated = note
+                updated.subjectId = nil
+                store.updateNote(updated)
+            } label: {
+                Label("Chưa phân loại", systemImage: "tray")
+            }
+            ForEach(store.subjects) { subject in
+                Button {
+                    var updated = note
+                    updated.subjectId = subject.id
+                    store.updateNote(updated)
+                } label: {
+                    Label(subject.name, systemImage: subject.icon)
+                }
+            }
+        } label: {
+            Label("Chuyển môn học", systemImage: "folder")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            store.deleteNote(id: note.id)
+        } label: {
+            Label("Xóa ghi chú", systemImage: "trash")
         }
     }
 }
 
-private struct NoteRowView: View {
+private struct NoteThumbnailCard: View {
     let note: NoteItem
     let subject: Subject?
+    let thumbnail: UIImage?
+    let onOpen: () -> Void
+    let onToggleFavorite: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: note.hasPDF ? "doc.richtext.fill" : note.template.systemImage)
-                    .foregroundStyle(note.hasPDF ? .red : .accentColor)
-                    .font(.subheadline)
-                Text(note.title)
-                    .font(.headline)
-                    .lineLimit(1)
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            // Thumbnail Preview Area
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if let thumbnail {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        miniPaperPreview
+                    }
+                }
+                .frame(height: 210)
+                .frame(maxWidth: .infinity)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.black.opacity(0.08), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.07), radius: 5, x: 0, y: 2)
 
-            HStack(spacing: 8) {
-                Text(note.updatedAt, style: .date)
-                Text("•")
-                Text("\(note.pageCount) trang")
-                if let subject {
+                // Badges
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button(action: onToggleFavorite) {
+                        Image(systemName: note.isFavorite ? "star.fill" : "star")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(note.isFavorite ? .orange : .secondary)
+                            .padding(6)
+                            .background(.ultraThinMaterial)
+                            .clipShape(Circle())
+                    }
+
+                    if note.hasPDF {
+                        Text("PDF")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.red.opacity(0.9))
+                            .clipShape(Capsule())
+                    }
+
+                    if note.hasAudio {
+                        Image(systemName: "waveform")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(5)
+                            .background(Color.blue.opacity(0.9))
+                            .clipShape(Circle())
+                    }
+                }
+                .padding(8)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpen)
+
+            // Title & Meta
+            VStack(alignment: .leading, spacing: 3) {
+                Text(note.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                HStack(spacing: 5) {
+                    Text(note.updatedAt, style: .date)
                     Text("•")
-                    Text(subject.name)
-                        .foregroundStyle(subject.color)
-                        .lineLimit(1)
+                    Text("\(note.pageCount) tr.")
+                    if let subject {
+                        Spacer()
+                        Circle()
+                            .fill(subject.color)
+                            .frame(width: 7, height: 7)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 2)
+            .onTapGesture(perform: onOpen)
+        }
+    }
+
+    private var miniPaperPreview: some View {
+        ZStack {
+            note.paperColor.swiftUIColor
+            VStack(spacing: 14) {
+                if note.template == .lined || note.template == .grid {
+                    ForEach(0..<10, id: \.self) { _ in
+                        Rectangle()
+                            .fill(Color(note.paperColor.lineUIColor))
+                            .frame(height: 0.7)
+                    }
+                } else if note.template == .dotted {
+                    Image(systemName: "circle.grid.3x3.fill")
+                        .font(.largeTitle)
+                        .foregroundStyle(Color(note.paperColor.lineUIColor).opacity(0.7))
                 }
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
         }
-        .padding(.vertical, 4)
     }
 }

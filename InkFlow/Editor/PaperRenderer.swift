@@ -44,13 +44,20 @@ enum PageLayoutMetrics {
         return (frames, CGSize(width: totalWidth, height: totalHeight))
     }
 
-    static func drawPaperPattern(_ template: PaperTemplate, in rect: CGRect, context: CGContext) {
+    static func drawPaperPattern(
+        _ template: PaperTemplate,
+        paperColor: PaperColor = .white,
+        in rect: CGRect,
+        context: CGContext
+    ) {
         context.saveGState()
-        context.setFillColor(UIColor.white.cgColor)
+        context.setFillColor(paperColor.uiColor.cgColor)
         context.fill(rect)
 
-        let lineColor = UIColor(red: 0.78, green: 0.84, blue: 0.92, alpha: 0.75).cgColor
-        let marginLineColor = UIColor(red: 0.95, green: 0.55, blue: 0.55, alpha: 0.55).cgColor
+        let lineColor = paperColor.lineUIColor.cgColor
+        let marginLineColor = paperColor.isDark
+            ? UIColor(red: 0.95, green: 0.45, blue: 0.45, alpha: 0.35).cgColor
+            : UIColor(red: 0.95, green: 0.55, blue: 0.55, alpha: 0.55).cgColor
 
         switch template {
         case .blank:
@@ -69,7 +76,6 @@ enum PageLayoutMetrics {
             }
             context.strokePath()
 
-            // Subtle left margin line
             context.setStrokeColor(marginLineColor)
             context.setLineWidth(1.0)
             context.move(to: CGPoint(x: rect.minX + 76, y: rect.minY))
@@ -97,7 +103,10 @@ enum PageLayoutMetrics {
         case .dotted:
             let step: CGFloat = 28
             let dotRadius: CGFloat = 1.35
-            context.setFillColor(UIColor(red: 0.62, green: 0.68, blue: 0.76, alpha: 0.85).cgColor)
+            let dotColor = paperColor.isDark
+                ? UIColor(white: 1.0, alpha: 0.25).cgColor
+                : UIColor(red: 0.62, green: 0.68, blue: 0.76, alpha: 0.85).cgColor
+            context.setFillColor(dotColor)
             var y = rect.minY + step
             while y < rect.maxY - 10 {
                 var x = rect.minX + step
@@ -134,7 +143,6 @@ enum PageLayoutMetrics {
             return
         }
 
-        // Flip UIKit Y-down coordinate system to CoreGraphics Y-up for PDFPage.draw
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: 1.0, y: -1.0)
 
@@ -142,17 +150,57 @@ enum PageLayoutMetrics {
         let scaleY = rect.height / rotatedSize.height
         context.scaleBy(x: scaleX, y: scaleY)
 
-        // Apply PDF page rotation transform so rotated PDFs render upright
         let transform = pdfPage.transform(for: .mediaBox)
         context.concatenate(transform)
 
         pdfPage.draw(with: .mediaBox, to: context)
         context.restoreGState()
     }
+
+    static func drawOverlays(
+        _ overlays: NoteOverlayData,
+        inCanvasRect canvasRect: CGRect,
+        targetRect: CGRect,
+        loadImage: (String) -> UIImage?
+    ) {
+        let scaleX = targetRect.width / max(1, canvasRect.width)
+        let scaleY = targetRect.height / max(1, canvasRect.height)
+
+        for item in overlays.images {
+            let itemRect = CGRect(x: item.x, y: item.y, width: item.width, height: item.height)
+            guard itemRect.intersects(canvasRect), let image = loadImage(item.filename) else { continue }
+            let drawRect = CGRect(
+                x: targetRect.minX + (itemRect.minX - canvasRect.minX) * scaleX,
+                y: targetRect.minY + (itemRect.minY - canvasRect.minY) * scaleY,
+                width: itemRect.width * scaleX,
+                height: itemRect.height * scaleY
+            )
+            image.draw(in: drawRect)
+        }
+
+        for box in overlays.textBoxes {
+            let boxRect = CGRect(x: box.x, y: box.y, width: box.width, height: 400)
+            guard boxRect.intersects(canvasRect) else { continue }
+            let drawRect = CGRect(
+                x: targetRect.minX + (boxRect.minX - canvasRect.minX) * scaleX,
+                y: targetRect.minY + (boxRect.minY - canvasRect.minY) * scaleY,
+                width: boxRect.width * scaleX,
+                height: boxRect.height * scaleY
+            )
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: CGFloat(box.fontSize) * scaleX, weight: .regular),
+                .foregroundColor: UIColor(hex: box.colorHex)
+            ]
+            (box.text as NSString).draw(in: drawRect, withAttributes: attrs)
+        }
+    }
 }
 
 final class SinglePageView: UIView {
     var template: PaperTemplate = .lined {
+        didSet { setNeedsDisplay() }
+    }
+    var paperColor: PaperColor = .white {
         didSet { setNeedsDisplay() }
     }
     var pdfPage: PDFPage? {
@@ -167,9 +215,9 @@ final class SinglePageView: UIView {
         backgroundColor = .white
         layer.cornerRadius = 4
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.08
+        layer.shadowOpacity = 0.09
         layer.shadowOffset = CGSize(width: 0, height: 2)
-        layer.shadowRadius = 6
+        layer.shadowRadius = 7
         isUserInteractionEnabled = false
     }
 
@@ -182,14 +230,16 @@ final class SinglePageView: UIView {
         if let pdfPage {
             PageLayoutMetrics.drawPDFPage(pdfPage, in: bounds, context: ctx)
         } else {
-            PageLayoutMetrics.drawPaperPattern(template, in: bounds, context: ctx)
+            PageLayoutMetrics.drawPaperPattern(template, paperColor: paperColor, in: bounds, context: ctx)
         }
 
-        // Subtle page number footer
         let label = "\(pageNumber)" as NSString
+        let labelColor: UIColor = (pdfPage == nil && paperColor.isDark)
+            ? UIColor(white: 1.0, alpha: 0.45)
+            : UIColor.secondaryLabel.withAlphaComponent(0.55)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: UIColor.secondaryLabel.withAlphaComponent(0.55)
+            .foregroundColor: labelColor
         ]
         let size = label.size(withAttributes: attrs)
         let point = CGPoint(x: bounds.width - size.width - 14, y: bounds.height - size.height - 10)
@@ -201,9 +251,12 @@ enum PDFExporter {
     static func exportNoteToPDF(
         title: String,
         drawing: PKDrawing,
+        overlays: NoteOverlayData,
         template: PaperTemplate,
+        paperColor: PaperColor,
         pageCount: Int,
-        sourcePDFURL: URL?
+        sourcePDFURL: URL?,
+        loadImage: (String) -> UIImage?
     ) throws -> URL {
         let pdfDocument = sourcePDFURL.flatMap { PDFDocument(url: $0) }
         let layout = PageLayoutMetrics.computePageFrames(pageCount: pageCount, pdfDocument: pdfDocument)
@@ -215,7 +268,9 @@ enum PDFExporter {
         let filename = (safeTitle.isEmpty ? "InkFlow-Note" : safeTitle) + ".pdf"
         let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
 
-        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: PageLayoutMetrics.pageWidth, height: PageLayoutMetrics.defaultPageHeight))
+        let renderer = UIGraphicsPDFRenderer(
+            bounds: CGRect(x: 0, y: 0, width: PageLayoutMetrics.pageWidth, height: PageLayoutMetrics.defaultPageHeight)
+        )
         try renderer.writePDF(to: outputURL) { rendererContext in
             for (index, canvasPageRect) in layout.frames.enumerated() {
                 let pdfPageBounds = CGRect(origin: .zero, size: canvasPageRect.size)
@@ -225,10 +280,16 @@ enum PDFExporter {
                 if let pdfPage = pdfDocument?.page(at: index) {
                     PageLayoutMetrics.drawPDFPage(pdfPage, in: pdfPageBounds, context: cgContext)
                 } else {
-                    PageLayoutMetrics.drawPaperPattern(template, in: pdfPageBounds, context: cgContext)
+                    PageLayoutMetrics.drawPaperPattern(template, paperColor: paperColor, in: pdfPageBounds, context: cgContext)
                 }
 
-                // Overlay PencilKit strokes for this exact page slice
+                PageLayoutMetrics.drawOverlays(
+                    overlays,
+                    inCanvasRect: canvasPageRect,
+                    targetRect: pdfPageBounds,
+                    loadImage: loadImage
+                )
+
                 let inkImage = drawing.image(from: canvasPageRect, scale: 2.0)
                 inkImage.draw(in: pdfPageBounds)
             }

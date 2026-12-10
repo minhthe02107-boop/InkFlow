@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 enum PaperTemplate: String, Codable, CaseIterable, Identifiable {
     case blank
@@ -28,9 +29,137 @@ enum PaperTemplate: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum PaperColor: String, Codable, CaseIterable, Identifiable {
+    case white
+    case cream
+    case dark
+    case softBlue
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .white: return "Trắng"
+        case .cream: return "Kem dịu mắt"
+        case .dark: return "Nền tối"
+        case .softBlue: return "Xanh nhạt"
+        }
+    }
+
+    var uiColor: UIColor {
+        switch self {
+        case .white: return .white
+        case .cream: return UIColor(red: 0.99, green: 0.97, blue: 0.91, alpha: 1.0)
+        case .dark: return UIColor(red: 0.12, green: 0.13, blue: 0.15, alpha: 1.0)
+        case .softBlue: return UIColor(red: 0.93, green: 0.96, blue: 1.0, alpha: 1.0)
+        }
+    }
+
+    var swiftUIColor: Color {
+        Color(uiColor)
+    }
+
+    var lineUIColor: UIColor {
+        switch self {
+        case .dark:
+            return UIColor(white: 1.0, alpha: 0.16)
+        case .cream:
+            return UIColor(red: 0.80, green: 0.75, blue: 0.65, alpha: 0.65)
+        default:
+            return UIColor(red: 0.76, green: 0.83, blue: 0.92, alpha: 0.75)
+        }
+    }
+
+    var isDark: Bool {
+        self == .dark
+    }
+}
+
+enum EditorToolMode: String, Equatable {
+    case pen
+    case highlighter
+    case eraserObject
+    case eraserPixel
+    case lasso
+    case hand
+    case text
+    case snipAI
+}
+
+struct NoteTextBox: Identifiable, Codable, Equatable {
+    var id: UUID
+    var text: String
+    var x: Double
+    var y: Double
+    var width: Double
+    var fontSize: Double
+    var colorHex: String
+
+    init(
+        id: UUID = UUID(),
+        text: String = "Nhập văn bản...",
+        x: Double = 100,
+        y: Double = 140,
+        width: Double = 280,
+        fontSize: Double = 20,
+        colorHex: String = "#1C1C1E"
+    ) {
+        self.id = id
+        self.text = text
+        self.x = x
+        self.y = y
+        self.width = width
+        self.fontSize = fontSize
+        self.colorHex = colorHex
+    }
+}
+
+struct NoteImageItem: Identifiable, Codable, Equatable {
+    var id: UUID
+    var filename: String
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+
+    init(
+        id: UUID = UUID(),
+        filename: String,
+        x: Double = 120,
+        y: Double = 200,
+        width: Double = 260,
+        height: Double = 200
+    ) {
+        self.id = id
+        self.filename = filename
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
+struct NoteOverlayData: Codable, Equatable {
+    var textBoxes: [NoteTextBox] = []
+    var images: [NoteImageItem] = []
+}
+
+struct DividerGroup: Identifiable, Codable, Hashable {
+    var id: UUID
+    var name: String
+    var createdAt: Date
+
+    init(id: UUID = UUID(), name: String, createdAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+    }
+}
+
 struct Subject: Identifiable, Codable, Hashable {
     var id: UUID
     var name: String
+    var dividerId: UUID?
     var colorHex: String
     var icon: String
     var createdAt: Date
@@ -38,12 +167,14 @@ struct Subject: Identifiable, Codable, Hashable {
     init(
         id: UUID = UUID(),
         name: String,
+        dividerId: UUID? = nil,
         colorHex: String = "#347EF1",
         icon: String = "folder.fill",
         createdAt: Date = Date()
     ) {
         self.id = id
         self.name = name
+        self.dividerId = dividerId
         self.colorHex = colorHex
         self.icon = icon
         self.createdAt = createdAt
@@ -59,8 +190,11 @@ struct NoteItem: Identifiable, Codable, Hashable {
     var title: String
     var subjectId: UUID?
     var template: PaperTemplate
+    var paperColor: PaperColor
     var pageCount: Int
     var hasPDF: Bool
+    var hasAudio: Bool
+    var isFavorite: Bool
     var createdAt: Date
     var updatedAt: Date
 
@@ -69,8 +203,11 @@ struct NoteItem: Identifiable, Codable, Hashable {
         title: String,
         subjectId: UUID? = nil,
         template: PaperTemplate = .lined,
+        paperColor: PaperColor = .white,
         pageCount: Int = 1,
         hasPDF: Bool = false,
+        hasAudio: Bool = false,
+        isFavorite: Bool = false,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -78,20 +215,62 @@ struct NoteItem: Identifiable, Codable, Hashable {
         self.title = title
         self.subjectId = subjectId
         self.template = template
+        self.paperColor = paperColor
         self.pageCount = max(1, pageCount)
         self.hasPDF = hasPDF
+        self.hasAudio = hasAudio
+        self.isFavorite = isFavorite
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, subjectId, template, paperColor, pageCount, hasPDF, hasAudio, isFavorite, createdAt, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        subjectId = try c.decodeIfPresent(UUID.self, forKey: .subjectId)
+        template = try c.decodeIfPresent(PaperTemplate.self, forKey: .template) ?? .lined
+        paperColor = try c.decodeIfPresent(PaperColor.self, forKey: .paperColor) ?? .white
+        pageCount = max(1, try c.decodeIfPresent(Int.self, forKey: .pageCount) ?? 1)
+        hasPDF = try c.decodeIfPresent(Bool.self, forKey: .hasPDF) ?? false
+        hasAudio = try c.decodeIfPresent(Bool.self, forKey: .hasAudio) ?? false
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 }
 
 struct LibraryMetadata: Codable {
+    var dividers: [DividerGroup]
     var subjects: [Subject]
     var notes: [NoteItem]
+
+    enum CodingKeys: String, CodingKey {
+        case dividers, subjects, notes
+    }
+
+    init(dividers: [DividerGroup] = [], subjects: [Subject], notes: [NoteItem]) {
+        self.dividers = dividers
+        self.subjects = subjects
+        self.notes = notes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dividers = try c.decodeIfPresent([DividerGroup].self, forKey: .dividers) ?? []
+        subjects = try c.decodeIfPresent([Subject].self, forKey: .subjects) ?? []
+        notes = try c.decodeIfPresent([NoteItem].self, forKey: .notes) ?? []
+    }
 }
 
 enum SidebarSelection: Hashable {
     case allNotes
+    case recent
+    case favorites
     case unfiled
     case subject(UUID)
 }
@@ -118,6 +297,27 @@ extension Color {
     }
 }
 
+extension UIColor {
+    convenience init(hex: String) {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var int: UInt64 = 0
+        Scanner(string: cleaned).scanHexInt64(&int)
+        let r, g, b: UInt64
+        switch cleaned.count {
+        case 6:
+            (r, g, b) = ((int >> 16) & 0xFF, (int >> 8) & 0xFF, int & 0xFF)
+        default:
+            (r, g, b) = (28, 28, 30)
+        }
+        self.init(
+            red: CGFloat(r) / 255.0,
+            green: CGFloat(g) / 255.0,
+            blue: CGFloat(b) / 255.0,
+            alpha: 1.0
+        )
+    }
+}
+
 enum SubjectPalette {
     static let colors: [String] = [
         "#347EF1", // Blue
@@ -139,5 +339,23 @@ enum SubjectPalette {
         "pencil.and.outline",
         "doc.text.fill",
         "star.fill"
+    ]
+
+    static let inkColors: [String] = [
+        "#1C1C1E", // Black
+        "#007AFF", // Blue
+        "#FF3B30", // Red
+        "#34C759", // Green
+        "#AF52DE", // Purple
+        "#FF9500", // Orange
+        "#FFFFFF"  // White (for Dark Paper)
+    ]
+
+    static let highlighterColors: [String] = [
+        "#FFE600", // Yellow
+        "#7CFF6B", // Neon Green
+        "#66D9FF", // Sky Blue
+        "#FF8AD8", // Pink
+        "#FFB347"  // Peach
     ]
 }

@@ -1,9 +1,11 @@
 import Foundation
 import PDFKit
 import PencilKit
+import UIKit
 
 @MainActor
 final class NoteStore: ObservableObject {
+    @Published var dividers: [DividerGroup] = []
     @Published var subjects: [Subject] = []
     @Published var notes: [NoteItem] = []
 
@@ -54,6 +56,22 @@ final class NoteStore: ObservableObject {
         noteDirectory(for: noteId).appendingPathComponent("source.pdf")
     }
 
+    func audioURL(for noteId: UUID) -> URL {
+        noteDirectory(for: noteId).appendingPathComponent("audio.m4a")
+    }
+
+    func overlaysURL(for noteId: UUID) -> URL {
+        noteDirectory(for: noteId).appendingPathComponent("elements.json")
+    }
+
+    func thumbnailURL(for noteId: UUID) -> URL {
+        noteDirectory(for: noteId).appendingPathComponent("thumbnail.png")
+    }
+
+    func imagesDirectory(for noteId: UUID) -> URL {
+        noteDirectory(for: noteId).appendingPathComponent("images", isDirectory: true)
+    }
+
     func loadMetadata() {
         guard fileManager.fileExists(atPath: metadataURL.path),
               let data = try? Data(contentsOf: metadataURL),
@@ -61,41 +79,69 @@ final class NoteStore: ObservableObject {
             seedDefaultData()
             return
         }
+        self.dividers = metadata.dividers
         self.subjects = metadata.subjects
         self.notes = metadata.notes.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     func saveMetadata() {
-        let metadata = LibraryMetadata(subjects: subjects, notes: notes)
+        let metadata = LibraryMetadata(dividers: dividers, subjects: subjects, notes: notes)
         guard let data = try? encoder.encode(metadata) else { return }
         try? data.write(to: metadataURL, options: [.atomic])
     }
 
     private func seedDefaultData() {
-        let study = Subject(name: "Học tập", colorHex: "#347EF1", icon: "graduationcap.fill")
-        let work = Subject(name: "Công việc", colorHex: "#34C759", icon: "briefcase.fill")
-        let personal = Subject(name: "Cá nhân", colorHex: "#FF9500", icon: "star.fill")
-        self.subjects = [study, work, personal]
+        let schoolDivider = DividerGroup(name: "Học tập")
+        let workDivider = DividerGroup(name: "Công việc & Cá nhân")
+        self.dividers = [schoolDivider, workDivider]
+
+        let math = Subject(name: "Toán & Khoa học", dividerId: schoolDivider.id, colorHex: "#347EF1", icon: "graduationcap.fill")
+        let english = Subject(name: "Ngoại ngữ", dividerId: schoolDivider.id, colorHex: "#AF52DE", icon: "book.fill")
+        let work = Subject(name: "Ghi chú công việc", dividerId: workDivider.id, colorHex: "#34C759", icon: "briefcase.fill")
+        let personal = Subject(name: "Ý tưởng cá nhân", dividerId: workDivider.id, colorHex: "#FF9500", icon: "lightbulb.fill")
+        self.subjects = [math, english, work, personal]
 
         let welcome = NoteItem(
-            title: "Ghi chú đầu tiên",
-            subjectId: study.id,
+            title: "Chào mừng đến InkFlow 2.0",
+            subjectId: math.id,
             template: .lined,
+            paperColor: .white,
             pageCount: 1,
-            hasPDF: false
+            hasPDF: false,
+            isFavorite: true
         )
         self.notes = [welcome]
         try? fileManager.createDirectory(at: noteDirectory(for: welcome.id), withIntermediateDirectories: true)
         saveMetadata()
     }
 
+    // MARK: - Dividers
+
+    @discardableResult
+    func createDivider(name: String) -> DividerGroup {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let divider = DividerGroup(name: trimmed.isEmpty ? "Nhóm mới" : trimmed)
+        dividers.append(divider)
+        saveMetadata()
+        return divider
+    }
+
+    func deleteDivider(id: UUID) {
+        dividers.removeAll { $0.id == id }
+        for idx in subjects.indices where subjects[idx].dividerId == id {
+            subjects[idx].dividerId = nil
+        }
+        saveMetadata()
+    }
+
     // MARK: - Subjects
 
     @discardableResult
-    func createSubject(name: String, colorHex: String, icon: String) -> Subject {
+    func createSubject(name: String, dividerId: UUID?, colorHex: String, icon: String) -> Subject {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let subject = Subject(
             name: trimmed.isEmpty ? "Môn học mới" : trimmed,
+            dividerId: dividerId,
             colorHex: colorHex,
             icon: icon
         )
@@ -123,7 +169,12 @@ final class NoteStore: ObservableObject {
     // MARK: - Notes
 
     @discardableResult
-    func createNote(title: String? = nil, subjectId: UUID?, template: PaperTemplate = .lined) -> NoteItem {
+    func createNote(
+        title: String? = nil,
+        subjectId: UUID?,
+        template: PaperTemplate = .lined,
+        paperColor: PaperColor = .white
+    ) -> NoteItem {
         let formatter = DateFormatter()
         formatter.dateFormat = "dd/MM HH:mm"
         let defaultTitle = "Ghi chú \(formatter.string(from: Date()))"
@@ -133,6 +184,7 @@ final class NoteStore: ObservableObject {
             title: finalTitle,
             subjectId: subjectId,
             template: template,
+            paperColor: paperColor,
             pageCount: 1,
             hasPDF: false
         )
@@ -169,6 +221,7 @@ final class NoteStore: ObservableObject {
             title: title.isEmpty ? "Tài liệu PDF" : title,
             subjectId: subjectId,
             template: .blank,
+            paperColor: .white,
             pageCount: pageCount,
             hasPDF: true
         )
@@ -186,6 +239,24 @@ final class NoteStore: ObservableObject {
         saveMetadata()
     }
 
+    func toggleFavorite(noteId: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == noteId }) else { return }
+        notes[index].isFavorite.toggle()
+        saveMetadata()
+    }
+
+    func setHasAudio(_ hasAudio: Bool, for noteId: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == noteId }) else { return }
+        notes[index].hasAudio = hasAudio
+        notes[index].updatedAt = Date()
+        saveMetadata()
+    }
+
+    func deleteAudio(for noteId: UUID) {
+        try? fileManager.removeItem(at: audioURL(for: noteId))
+        setHasAudio(false, for: noteId)
+    }
+
     func deleteNote(id: UUID) {
         notes.removeAll { $0.id == id }
         try? fileManager.removeItem(at: noteDirectory(for: id))
@@ -197,6 +268,10 @@ final class NoteStore: ObservableObject {
         switch selection {
         case .allNotes:
             byFolder = notes
+        case .recent:
+            byFolder = Array(notes.sorted { $0.updatedAt > $1.updatedAt }.prefix(20))
+        case .favorites:
+            byFolder = notes.filter { $0.isFavorite }
         case .unfiled:
             byFolder = notes.filter { $0.subjectId == nil }
         case .subject(let id):
@@ -208,7 +283,7 @@ final class NoteStore: ObservableObject {
         return byFolder.filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
 
-    // MARK: - PencilKit Drawing Persistence
+    // MARK: - Drawing, Overlays, Images & Thumbnails
 
     func loadDrawing(for noteId: UUID) -> PKDrawing {
         let url = drawingURL(for: noteId)
@@ -227,7 +302,96 @@ final class NoteStore: ObservableObject {
 
         if let index = notes.firstIndex(where: { $0.id == noteId }) {
             notes[index].updatedAt = Date()
+            let note = notes[index]
+            saveThumbnail(for: note, drawing: drawing)
             saveMetadata()
+        }
+    }
+
+    func loadOverlays(for noteId: UUID) -> NoteOverlayData {
+        let url = overlaysURL(for: noteId)
+        guard let data = try? Data(contentsOf: url),
+              let overlays = try? decoder.decode(NoteOverlayData.self, from: data) else {
+            return NoteOverlayData()
+        }
+        return overlays
+    }
+
+    func saveOverlays(_ overlays: NoteOverlayData, for noteId: UUID) {
+        let dir = noteDirectory(for: noteId)
+        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? encoder.encode(overlays) {
+            try? data.write(to: overlaysURL(for: noteId), options: [.atomic])
+        }
+        if let index = notes.firstIndex(where: { $0.id == noteId }) {
+            notes[index].updatedAt = Date()
+            saveMetadata()
+        }
+    }
+
+    func saveInsertedImage(_ image: UIImage, for noteId: UUID, at point: CGPoint) -> NoteImageItem? {
+        let imgDir = imagesDirectory(for: noteId)
+        try? fileManager.createDirectory(at: imgDir, withIntermediateDirectories: true)
+        let filename = "\(UUID().uuidString).jpg"
+        let url = imgDir.appendingPathComponent(filename)
+        guard let data = image.jpegData(compressionQuality: 0.85) else { return nil }
+        do {
+            try data.write(to: url, options: [.atomic])
+            let aspect = image.size.height > 0 ? (image.size.width / image.size.height) : 1.0
+            let targetWidth: Double = 280
+            let targetHeight: Double = max(80, min(420, targetWidth / max(0.25, Double(aspect))))
+            return NoteImageItem(
+                filename: filename,
+                x: Double(point.x),
+                y: Double(point.y),
+                width: targetWidth,
+                height: targetHeight
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    func loadInsertedImage(filename: String, for noteId: UUID) -> UIImage? {
+        let url = imagesDirectory(for: noteId).appendingPathComponent(filename)
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    func loadThumbnail(for noteId: UUID) -> UIImage? {
+        UIImage(contentsOfFile: thumbnailURL(for: noteId).path)
+    }
+
+    private func saveThumbnail(for note: NoteItem, drawing: PKDrawing) {
+        let pageRect = CGRect(
+            x: PageLayoutMetrics.margin,
+            y: PageLayoutMetrics.margin,
+            width: PageLayoutMetrics.pageWidth,
+            height: PageLayoutMetrics.defaultPageHeight
+        )
+        let thumbSize = CGSize(width: 240, height: 320)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.5
+        format.opaque = true
+
+        let pdfDoc = note.hasPDF ? PDFDocument(url: pdfURL(for: note.id)) : nil
+        let renderer = UIGraphicsImageRenderer(size: thumbSize, format: format)
+        let image = renderer.image { ctx in
+            let rect = CGRect(origin: .zero, size: thumbSize)
+            if let pdfPage = pdfDoc?.page(at: 0) {
+                PageLayoutMetrics.drawPDFPage(pdfPage, in: rect, context: ctx.cgContext)
+            } else {
+                PageLayoutMetrics.drawPaperPattern(
+                    note.template,
+                    paperColor: note.paperColor,
+                    in: rect,
+                    context: ctx.cgContext
+                )
+            }
+            let inkImg = drawing.image(from: pageRect, scale: 0.5)
+            inkImg.draw(in: rect)
+        }
+        if let pngData = image.pngData() {
+            try? pngData.write(to: thumbnailURL(for: note.id), options: [.atomic])
         }
     }
 }

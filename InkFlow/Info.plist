@@ -24,6 +24,10 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>InkFlow cần quyền micro để ghi âm bài giảng kèm theo ghi chú của bạn.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>InkFlow cần quyền thư viện ảnh để chèn ảnh vào ghi chú của bạn.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
