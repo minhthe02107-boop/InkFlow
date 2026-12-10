@@ -366,18 +366,38 @@ enum PageLayoutMetrics {
 }
 
 final class SinglePageView: UIView {
+    private static let renderQueue = DispatchQueue(label: "com.inkflow.pdf.render", qos: .userInitiated)
+
     var template: PaperTemplate = .lined {
-        didSet { setNeedsDisplay() }
+        didSet {
+            if pdfPage == nil { setNeedsDisplay() }
+        }
     }
     var paperColor: PaperColor = .white {
-        didSet { setNeedsDisplay() }
+        didSet {
+            if pdfPage == nil { setNeedsDisplay() }
+        }
     }
     var pdfPage: PDFPage? {
-        didSet { setNeedsDisplay() }
+        didSet {
+            pdfImageView.isHidden = (pdfPage == nil)
+            if pdfPage == nil {
+                pdfImageView.image = nil
+                renderedScale = 0
+                setNeedsDisplay()
+            }
+        }
     }
     var pageNumber: Int = 1 {
-        didSet { setNeedsDisplay() }
+        didSet {
+            pageNumberLabel.text = "\(pageNumber)"
+        }
     }
+
+    private let pdfImageView = UIImageView()
+    private let pageNumberLabel = UILabel()
+    private var renderedScale: CGFloat = 0
+    private var renderGeneration: Int = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -388,31 +408,74 @@ final class SinglePageView: UIView {
         layer.shadowOffset = CGSize(width: 0, height: 2)
         layer.shadowRadius = 7
         isUserInteractionEnabled = false
+
+        pdfImageView.contentMode = .scaleAspectFit
+        pdfImageView.backgroundColor = .white
+        pdfImageView.isHidden = true
+        pdfImageView.layer.cornerRadius = 4
+        pdfImageView.clipsToBounds = true
+        pdfImageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pdfImageView.frame = bounds
+        addSubview(pdfImageView)
+
+        pageNumberLabel.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        pageNumberLabel.textColor = UIColor.secondaryLabel.withAlphaComponent(0.55)
+        pageNumberLabel.textAlignment = .right
+        pageNumberLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(pageNumberLabel)
+
+        NSLayoutConstraint.activate([
+            pageNumberLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            pageNumberLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10)
+        ])
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        if let pdfPage {
-            PageLayoutMetrics.drawPDFPage(pdfPage, in: bounds, context: ctx)
-        } else {
-            PageLayoutMetrics.drawPaperPattern(template, paperColor: paperColor, in: bounds, context: ctx)
+    func renderPDFIfNeeded(targetScale: CGFloat, cache: NSCache<NSString, UIImage>, docKey: String) {
+        guard let page = pdfPage else { return }
+        let clampedScale = min(3.0, max(1.0, (targetScale * 2.0).rounded() / 2.0))
+        if pdfImageView.image != nil, abs(renderedScale - clampedScale) < 0.25 {
+            return
         }
 
-        let label = "\(pageNumber)" as NSString
-        let labelColor: UIColor = (pdfPage == nil && paperColor.isDark)
+        let cacheKey = "\(docKey)_p\(pageNumber)_s\(Int(clampedScale * 10))" as NSString
+        if let cached = cache.object(forKey: cacheKey) {
+            pdfImageView.image = cached
+            renderedScale = clampedScale
+            return
+        }
+
+        renderGeneration += 1
+        let generation = renderGeneration
+        let targetSize = bounds.size
+        guard targetSize.width > 10, targetSize.height > 10 else { return }
+
+        Self.renderQueue.async { [weak self] in
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = clampedScale
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+            let image = renderer.image { ctx in
+                PageLayoutMetrics.drawPDFPage(page, in: CGRect(origin: .zero, size: targetSize), context: ctx.cgContext)
+            }
+            cache.setObject(image, forKey: cacheKey)
+            DispatchQueue.main.async {
+                guard let self, self.renderGeneration == generation else { return }
+                self.pdfImageView.image = image
+                self.renderedScale = clampedScale
+            }
+        }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard pdfPage == nil, let ctx = UIGraphicsGetCurrentContext() else { return }
+        PageLayoutMetrics.drawPaperPattern(template, paperColor: paperColor, in: bounds, context: ctx)
+        pageNumberLabel.textColor = paperColor.isDark
             ? UIColor(white: 1.0, alpha: 0.45)
             : UIColor.secondaryLabel.withAlphaComponent(0.55)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: labelColor
-        ]
-        let size = label.size(withAttributes: attrs)
-        let point = CGPoint(x: bounds.width - size.width - 14, y: bounds.height - size.height - 10)
-        label.draw(at: point, withAttributes: attrs)
     }
 }
 

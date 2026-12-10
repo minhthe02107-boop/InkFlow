@@ -18,12 +18,19 @@ struct NoteEditorView: View {
 
     // Tool & drawing state
     @State private var toolMode: EditorToolMode = .pen
+    @State private var previousToolMode: EditorToolMode = .pen
+    @State private var penStyle: PenStyle = .ballpoint
     @State private var pencilOnly: Bool = true
     @State private var penColorHex: String = "#1C1C1E"
     @State private var penWidth: CGFloat = 3.5
     @State private var highlighterColorHex: String = "#FFE600"
     @State private var highlighterWidth: CGFloat = 20.0
     @State private var overlays: NoteOverlayData = NoteOverlayData()
+
+    // Apple Pencil Pro Squeeze & Double-Tap UI
+    @State private var showSqueezePalette: Bool = false
+    @State private var squeezeAnchorPoint: CGPoint = CGPoint(x: 420, y: 360)
+    @State private var pencilGestureToast: String?
 
     // Popovers, panels & sheets
     @State private var showPenPopover: Bool = false
@@ -64,45 +71,94 @@ struct NoteEditorView: View {
                     }
 
                     HStack(spacing: 0) {
-                        NoteCanvasRepresentable(
-                            noteId: note.id,
-                            template: note.template,
-                            paperColor: note.paperColor,
-                            pageCount: note.pageCount,
-                            pdfURL: note.hasPDF ? store.pdfURL(for: note.id) : nil,
-                            pencilOnly: pencilOnly,
-                            toolMode: toolMode,
-                            penColorHex: penColorHex,
-                            penWidth: penWidth,
-                            highlighterColorHex: highlighterColorHex,
-                            highlighterWidth: highlighterWidth,
-                            overlays: overlays,
-                            loadDrawing: { store.loadDrawing(for: note.id) },
-                            loadImage: { filename in store.loadInsertedImage(filename: filename, for: note.id) },
-                            controller: canvasController,
-                            onDrawingChanged: { updatedDrawing in
-                                store.saveDrawing(updatedDrawing, for: note.id)
-                            },
-                            onOverlaysChanged: { updatedOverlays in
-                                overlays = updatedOverlays
-                                store.saveOverlays(updatedOverlays, for: note.id)
-                            },
-                            onCanvasTappedForText: { point in
-                                addTextBox(at: point, note: note)
-                            },
-                            onImageCopied: { image in
-                                toolMode = .pen
-                                savedToPhotosToast = false
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                                    copiedImagePreview = image
+                        GeometryReader { geo in
+                            ZStack {
+                                NoteCanvasRepresentable(
+                                    noteId: note.id,
+                                    template: note.template,
+                                    paperColor: note.paperColor,
+                                    pageCount: note.pageCount,
+                                    pdfURL: note.hasPDF ? store.pdfURL(for: note.id) : nil,
+                                    pencilOnly: pencilOnly,
+                                    toolMode: toolMode,
+                                    penStyle: penStyle,
+                                    penColorHex: penColorHex,
+                                    penWidth: penWidth,
+                                    highlighterColorHex: highlighterColorHex,
+                                    highlighterWidth: highlighterWidth,
+                                    overlays: overlays,
+                                    loadDrawing: { store.loadDrawing(for: note.id) },
+                                    loadImage: { filename in store.loadInsertedImage(filename: filename, for: note.id) },
+                                    controller: canvasController,
+                                    onDrawingChanged: { updatedDrawing in
+                                        store.saveDrawing(updatedDrawing, for: note.id)
+                                    },
+                                    onOverlaysChanged: { updatedOverlays in
+                                        overlays = updatedOverlays
+                                        store.saveOverlays(updatedOverlays, for: note.id)
+                                    },
+                                    onCanvasTappedForText: { point in
+                                        addTextBox(at: point, note: note)
+                                    },
+                                    onImageCopied: { image in
+                                        toolMode = .pen
+                                        savedToPhotosToast = false
+                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                            copiedImagePreview = image
+                                        }
+                                    },
+                                    onRegionCaptured: { image in
+                                        toolMode = .pen
+                                        capturedAIImage = CapturedAIImage(image: image)
+                                    },
+                                    onPencilDoubleTap: {
+                                        handlePencilDoubleTap()
+                                    },
+                                    onPencilSqueeze: { location in
+                                        handlePencilSqueeze(at: location, in: geo.size)
+                                    }
+                                )
+                                .ignoresSafeArea(.container, edges: .bottom)
+
+                                // Apple Pencil Pro Double-Tap visual feedback pill
+                                if let toast = pencilGestureToast {
+                                    VStack {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "applepencil.gen2")
+                                            Text(toast)
+                                                .font(.subheadline.weight(.semibold))
+                                        }
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 9)
+                                        .background(.ultraThinMaterial)
+                                        .clipShape(Capsule())
+                                        .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 4)
+                                        .padding(.top, 16)
+                                        Spacer()
+                                    }
+                                    .allowsHitTesting(false)
+                                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
                                 }
-                            },
-                            onRegionCaptured: { image in
-                                toolMode = .pen
-                                capturedAIImage = CapturedAIImage(image: image)
+
+                                // Apple Pencil Pro Squeeze Floating Quick Palette
+                                if showSqueezePalette {
+                                    Color.black.opacity(0.08)
+                                        .ignoresSafeArea()
+                                        .onTapGesture {
+                                            withAnimation(.easeOut(duration: 0.16)) {
+                                                showSqueezePalette = false
+                                            }
+                                        }
+
+                                    squeezeQuickPaletteView
+                                        .position(
+                                            x: min(max(195, squeezeAnchorPoint.x), max(195, geo.size.width - 195)),
+                                            y: min(max(135, squeezeAnchorPoint.y), max(135, geo.size.height - 135))
+                                        )
+                                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                                }
                             }
-                        )
-                        .ignoresSafeArea(.container, edges: .bottom)
+                        }
 
                         if showPageManager {
                             pageManagerDrawer(for: note)
@@ -239,12 +295,12 @@ struct NoteEditorView: View {
 
             Spacer(minLength: 4)
 
-            // Center Floating Notability Pill Toolbar
+            // Center Floating Apple Pencil Pro Pill Toolbar
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
-                    // Pen
+                    // Pen with active style icon + color ring
                     toolPillButton(
-                        icon: "pencil.tip",
+                        icon: penStyle.systemImage,
                         isActive: toolMode == .pen,
                         activeTint: Color(hex: penColorHex == "#FFFFFF" ? "#007AFF" : penColorHex)
                     ) {
@@ -311,9 +367,9 @@ struct NoteEditorView: View {
                     // Insert Photo
                     PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                         Image(systemName: "photo.badge.plus")
-                            .font(.system(size: 17, weight: .medium))
+                            .font(.system(size: 16, weight: .medium))
                             .foregroundStyle(.primary)
-                            .frame(width: 38, height: 34)
+                            .frame(width: 34, height: 34)
                     }
                     .help("Chèn ảnh vào trang")
 
@@ -326,9 +382,61 @@ struct NoteEditorView: View {
                         toolMode = .hand
                     }
 
+                    // Quick 1-Tap Ink Swatches & Stroke Sizes right on Pro Bar
+                    if toolMode == .pen || toolMode == .highlighter {
+                        Divider()
+                            .frame(height: 20)
+                            .padding(.horizontal, 3)
+
+                        let quickColors = (toolMode == .pen)
+                            ? Array(SubjectPalette.inkColors.prefix(5))
+                            : Array(SubjectPalette.highlighterColors.prefix(4))
+
+                        HStack(spacing: 6) {
+                            ForEach(quickColors, id: \.self) { hex in
+                                let isSelected = (toolMode == .pen) ? (penColorHex == hex) : (highlighterColorHex == hex)
+                                Circle()
+                                    .fill(Color(hex: hex))
+                                    .frame(width: isSelected ? 22 : 18, height: isSelected ? 22 : 18)
+                                    .overlay {
+                                        if isSelected {
+                                            Circle()
+                                                .strokeBorder(Color.white, lineWidth: 2)
+                                        }
+                                    }
+                                    .shadow(color: .black.opacity(0.15), radius: 1, x: 0, y: 1)
+                                    .onTapGesture {
+                                        if toolMode == .pen {
+                                            penColorHex = hex
+                                        } else {
+                                            highlighterColorHex = hex
+                                        }
+                                    }
+                            }
+                        }
+                        .padding(.horizontal, 4)
+
+                        if toolMode == .pen {
+                            HStack(spacing: 4) {
+                                ForEach([2.0, 4.0, 7.5], id: \.self) { size in
+                                    let selected = abs(penWidth - CGFloat(size)) < 0.8
+                                    Circle()
+                                        .fill(selected ? Color.accentColor : Color.secondary.opacity(0.45))
+                                        .frame(width: CGFloat(size) + 4, height: CGFloat(size) + 4)
+                                        .frame(width: 22, height: 22)
+                                        .background(selected ? Color.accentColor.opacity(0.15) : Color.clear)
+                                        .clipShape(Circle())
+                                        .onTapGesture {
+                                            penWidth = CGFloat(size)
+                                        }
+                                }
+                            }
+                        }
+                    }
+
                     Divider()
                         .frame(height: 20)
-                        .padding(.horizontal, 2)
+                        .padding(.horizontal, 3)
 
                     // Image Copy / Snip Pen
                     toolPillButton(
@@ -350,11 +458,15 @@ struct NoteEditorView: View {
                     }
                     .help("Khoanh vùng copy & hỏi AI")
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(.regularMaterial)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial)
                 .clipShape(Capsule())
-                .shadow(color: .black.opacity(0.08), radius: 6, x: 0, y: 2)
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.10), radius: 8, x: 0, y: 3)
             }
             .fixedSize(horizontal: true, vertical: false)
 
@@ -603,8 +715,28 @@ struct NoteEditorView: View {
 
     private var penSettingsPopover: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Cài đặt Bút viết")
+            Text("Cài đặt Bút Apple Pencil Pro")
                 .font(.headline)
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(PenStyle.allCases) { style in
+                    Button {
+                        penStyle = style
+                        toolMode = .pen
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: style.systemImage)
+                            Text(style.displayName)
+                                .font(.caption.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(penStyle == style ? Color.blue.opacity(0.16) : Color(.secondarySystemFill))
+                        .foregroundStyle(penStyle == style ? .blue : .primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
 
             HStack(spacing: 10) {
                 ForEach(SubjectPalette.inkColors, id: \.self) { hex in
@@ -640,7 +772,169 @@ struct NoteEditorView: View {
             }
         }
         .padding(16)
-        .frame(width: 290)
+        .frame(width: 300)
+    }
+
+    // MARK: - Apple Pencil Pro Squeeze Quick Palette
+
+    private var squeezeQuickPaletteView: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Label("Apple Pencil Pro", systemImage: "applepencil.gen2")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 10) {
+                    Button {
+                        canvasController.undo()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward.circle.fill")
+                            .font(.title3)
+                    }
+                    .disabled(!canvasController.canUndo)
+
+                    Button {
+                        canvasController.redo()
+                    } label: {
+                        Image(systemName: "arrow.uturn.forward.circle.fill")
+                            .font(.title3)
+                    }
+                    .disabled(!canvasController.canRedo)
+                }
+            }
+
+            // Row 1: Pen Styles + Highlighter
+            HStack(spacing: 8) {
+                ForEach(PenStyle.allCases) { style in
+                    squeezeToolItem(
+                        icon: style.systemImage,
+                        label: style.displayName,
+                        active: toolMode == .pen && penStyle == style,
+                        tint: .blue
+                    ) {
+                        penStyle = style
+                        toolMode = .pen
+                        showSqueezePalette = false
+                    }
+                }
+                squeezeToolItem(
+                    icon: "highlighter",
+                    label: "Dạ quang",
+                    active: toolMode == .highlighter,
+                    tint: .orange
+                ) {
+                    toolMode = .highlighter
+                    showSqueezePalette = false
+                }
+            }
+
+            // Row 2: Eraser, Lasso, Text, Crop, AI
+            HStack(spacing: 8) {
+                squeezeToolItem(
+                    icon: "eraser.fill",
+                    label: "Tẩy",
+                    active: toolMode == .eraserObject || toolMode == .eraserPixel,
+                    tint: .pink
+                ) {
+                    toolMode = .eraserObject
+                    showSqueezePalette = false
+                }
+                squeezeToolItem(
+                    icon: "lasso",
+                    label: "Lasso",
+                    active: toolMode == .lasso,
+                    tint: .blue
+                ) {
+                    toolMode = .lasso
+                    showSqueezePalette = false
+                }
+                squeezeToolItem(
+                    icon: "t.square",
+                    label: "Chữ",
+                    active: toolMode == .text,
+                    tint: .blue
+                ) {
+                    toolMode = .text
+                    showSqueezePalette = false
+                }
+                squeezeToolItem(
+                    icon: "crop",
+                    label: "Cắt ảnh",
+                    active: toolMode == .copyImage,
+                    tint: .teal
+                ) {
+                    toolMode = .copyImage
+                    showSqueezePalette = false
+                }
+                squeezeToolItem(
+                    icon: "sparkles",
+                    label: "Hỏi AI",
+                    active: toolMode == .snipAI,
+                    tint: .purple
+                ) {
+                    toolMode = .snipAI
+                    showSqueezePalette = false
+                }
+            }
+
+            Divider()
+
+            // Row 3: Quick Ink Colors
+            HStack(spacing: 12) {
+                ForEach(SubjectPalette.inkColors, id: \.self) { hex in
+                    Circle()
+                        .fill(Color(hex: hex))
+                        .frame(width: 28, height: 28)
+                        .overlay {
+                            Circle()
+                                .strokeBorder(hex == "#FFFFFF" ? Color.gray : Color.clear, lineWidth: 1)
+                            if penColorHex == hex {
+                                Circle()
+                                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                                    .padding(-3)
+                            }
+                        }
+                        .onTapGesture {
+                            penColorHex = hex
+                            toolMode = .pen
+                            showSqueezePalette = false
+                        }
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 360)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 22))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.22), radius: 20, x: 0, y: 8)
+    }
+
+    private func squeezeToolItem(
+        icon: String,
+        label: String,
+        active: Bool,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(active ? tint : Color(.secondarySystemFill))
+            .foregroundStyle(active ? .white : .primary)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
     }
 
     private var highlighterSettingsPopover: some View {
@@ -884,6 +1178,38 @@ struct NoteEditorView: View {
     }
 
     // MARK: - Helpers
+
+    private func handlePencilDoubleTap() {
+        let feedbackMessage: String
+        if toolMode == .eraserObject || toolMode == .eraserPixel {
+            toolMode = previousToolMode
+            feedbackMessage = (toolMode == .highlighter) ? "Quay lại Dạ quang" : "Quay lại \(penStyle.displayName)"
+        } else {
+            if toolMode == .pen || toolMode == .highlighter {
+                previousToolMode = toolMode
+            }
+            toolMode = .eraserObject
+            feedbackMessage = "Đã chuyển sang Tẩy"
+        }
+
+        withAnimation(.easeInOut(duration: 0.18)) {
+            pencilGestureToast = feedbackMessage
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            if pencilGestureToast == feedbackMessage {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    pencilGestureToast = nil
+                }
+            }
+        }
+    }
+
+    private func handlePencilSqueeze(at location: CGPoint, in size: CGSize) {
+        squeezeAnchorPoint = location
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+            showSqueezePalette.toggle()
+        }
+    }
 
     private func addTextBox(at point: CGPoint, note: NoteItem) {
         let colorHex = note.paperColor.isDark ? "#FFFFFF" : "#1C1C1E"

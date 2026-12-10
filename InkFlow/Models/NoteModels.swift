@@ -107,6 +107,33 @@ enum PaperColor: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum PenStyle: String, Codable, CaseIterable, Identifiable {
+    case ballpoint
+    case fountain
+    case pencil
+    case monoline
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .ballpoint: return "Bút bi"
+        case .fountain: return "Bút máy"
+        case .pencil: return "Bút chì"
+        case .monoline: return "Bút đều nét"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .ballpoint: return "pencil.tip"
+        case .fountain: return "paintbrush.pointed.fill"
+        case .pencil: return "pencil"
+        case .monoline: return "scribble.variable"
+        }
+    }
+}
+
 enum EditorToolMode: String, Equatable {
     case pen
     case highlighter

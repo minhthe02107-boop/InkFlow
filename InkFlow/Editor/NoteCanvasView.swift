@@ -53,6 +53,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     let pdfURL: URL?
     let pencilOnly: Bool
     let toolMode: EditorToolMode
+    let penStyle: PenStyle
     let penColorHex: String
     let penWidth: CGFloat
     let highlighterColorHex: String
@@ -66,6 +67,8 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     let onCanvasTappedForText: (CGPoint) -> Void
     let onImageCopied: (UIImage) -> Void
     let onRegionCaptured: (UIImage) -> Void
+    let onPencilDoubleTap: () -> Void
+    let onPencilSqueeze: (CGPoint) -> Void
 
     func makeUIViewController(context: Context) -> NoteCanvasViewController {
         let vc = NoteCanvasViewController()
@@ -74,6 +77,8 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
         vc.onCanvasTappedForText = onCanvasTappedForText
         vc.onImageCopied = onImageCopied
         vc.onRegionCaptured = onRegionCaptured
+        vc.onPencilDoubleTap = onPencilDoubleTap
+        vc.onPencilSqueeze = onPencilSqueeze
         vc.loadImageClosure = loadImage
         vc.onUndoStateChanged = { [weak controller] canUndo, canRedo in
             Task { @MainActor in
@@ -90,6 +95,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
             pdfURL: pdfURL,
             pencilOnly: pencilOnly,
             toolMode: toolMode,
+            penStyle: penStyle,
             penColorHex: penColorHex,
             penWidth: penWidth,
             highlighterColorHex: highlighterColorHex,
@@ -107,6 +113,8 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
         uiViewController.onCanvasTappedForText = onCanvasTappedForText
         uiViewController.onImageCopied = onImageCopied
         uiViewController.onRegionCaptured = onRegionCaptured
+        uiViewController.onPencilDoubleTap = onPencilDoubleTap
+        uiViewController.onPencilSqueeze = onPencilSqueeze
         uiViewController.loadImageClosure = loadImage
         uiViewController.configure(
             noteId: noteId,
@@ -116,6 +124,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
             pdfURL: pdfURL,
             pencilOnly: pencilOnly,
             toolMode: toolMode,
+            penStyle: penStyle,
             penColorHex: penColorHex,
             penWidth: penWidth,
             highlighterColorHex: highlighterColorHex,
@@ -126,7 +135,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     }
 }
 
-final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PKCanvasViewDelegate {
+final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PKCanvasViewDelegate, UIPencilInteractionDelegate {
     private let scrollView = UIScrollView()
     private let containerView = UIView()
     private let pagesContainerView = UIView()
@@ -134,6 +143,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     private let overlaysContainerView = UIView()
     private let toolPicker = PKToolPicker()
     private let snipOverlayView = SnipOverlayView()
+    private let pdfPageCache = NSCache<NSString, UIImage>()
     private var textTapGesture: UITapGestureRecognizer?
 
     private var currentNoteId: UUID?
@@ -154,6 +164,8 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     var onCanvasTappedForText: ((CGPoint) -> Void)?
     var onImageCopied: ((UIImage) -> Void)?
     var onRegionCaptured: ((UIImage) -> Void)?
+    var onPencilDoubleTap: (() -> Void)?
+    var onPencilSqueeze: ((CGPoint) -> Void)?
     var onUndoStateChanged: ((Bool, Bool) -> Void)?
     var loadImageClosure: ((String) -> UIImage?)?
 
@@ -209,6 +221,12 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         }
         view.addSubview(snipOverlayView)
 
+        pdfPageCache.countLimit = 24
+
+        let pencilInteraction = UIPencilInteraction()
+        pencilInteraction.delegate = self
+        view.addInteraction(pencilInteraction)
+
         NSLayoutConstraint.activate([
             snipOverlayView.topAnchor.constraint(equalTo: view.topAnchor),
             snipOverlayView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -256,6 +274,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         pdfURL: URL?,
         pencilOnly: Bool,
         toolMode: EditorToolMode,
+        penStyle: PenStyle,
         penColorHex: String,
         penWidth: CGFloat,
         highlighterColorHex: String,
@@ -268,6 +287,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
             flushPendingSave()
             currentNoteId = noteId
             hasPerformedInitialFit = false
+            pdfPageCache.removeAllObjects()
         }
 
         let pdfChanged = (currentPDFURL != pdfURL) || isSwitchingNote
@@ -308,6 +328,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         currentToolMode = toolMode
         applyToolAndInputPolicy(
             toolMode: toolMode,
+            penStyle: penStyle,
             pencilOnly: pencilOnly,
             penColorHex: penColorHex,
             penWidth: penWidth,
@@ -323,8 +344,28 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         }
     }
 
+    private func makePenTool(style: PenStyle, color: UIColor, width: CGFloat) -> PKInkingTool {
+        switch style {
+        case .ballpoint:
+            return PKInkingTool(.pen, color: color, width: width)
+        case .pencil:
+            return PKInkingTool(.pencil, color: color, width: width)
+        case .fountain:
+            if #available(iOS 17.0, *) {
+                return PKInkingTool(.fountainPen, color: color, width: width)
+            }
+            return PKInkingTool(.pen, color: color, width: width)
+        case .monoline:
+            if #available(iOS 17.0, *) {
+                return PKInkingTool(.monoline, color: color, width: width)
+            }
+            return PKInkingTool(.pen, color: color, width: width)
+        }
+    }
+
     private func applyToolAndInputPolicy(
         toolMode: EditorToolMode,
+        penStyle: PenStyle,
         pencilOnly: Bool,
         penColorHex: String,
         penWidth: CGFloat,
@@ -336,7 +377,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         case .pen:
             isDrawingTool = true
             if !isSystemToolPickerShown {
-                canvasView.tool = PKInkingTool(.pen, color: UIColor(hex: penColorHex), width: penWidth)
+                canvasView.tool = makePenTool(style: penStyle, color: UIColor(hex: penColorHex), width: penWidth)
             }
         case .highlighter:
             isDrawingTool = true
@@ -420,6 +461,24 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
             height: totalSize.height * scrollView.zoomScale
         )
         centerContentIfNeeded()
+        renderVisiblePDFPages(forZoomScale: scrollView.zoomScale)
+    }
+
+    private func renderVisiblePDFPages(forZoomScale zoomScale: CGFloat) {
+        guard currentPDFDocument != nil, let docKey = currentNoteId?.uuidString else { return }
+        let safeScale = max(0.2, zoomScale)
+        let visibleInCanvas = CGRect(
+            x: scrollView.contentOffset.x / safeScale,
+            y: (scrollView.contentOffset.y / safeScale) - PageLayoutMetrics.defaultPageHeight,
+            width: scrollView.bounds.width / safeScale,
+            height: (scrollView.bounds.height / safeScale) + PageLayoutMetrics.defaultPageHeight * 2.0
+        )
+        let targetRenderScale = min(3.0, max(1.5, zoomScale * UIScreen.main.scale))
+        for pageView in pageViews where pageView.pdfPage != nil {
+            if pageView.frame.intersects(visibleInCanvas) || pageViews.count <= 3 {
+                pageView.renderPDFIfNeeded(targetScale: targetRenderScale, cache: pdfPageCache, docKey: docKey)
+            }
+        }
     }
 
     private func rebuildOverlayViews() {
@@ -615,15 +674,32 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         containerView
     }
 
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        renderVisiblePDFPages(forZoomScale: scrollView.zoomScale)
+    }
+
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerContentIfNeeded()
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        let screenScale = UIScreen.main.scale
-        let targetScale = min(4.0, max(1.0, scale)) * screenScale
-        for pageView in pageViews {
-            pageView.contentScaleFactor = targetScale
+        renderVisiblePDFPages(forZoomScale: scale)
+    }
+
+    // MARK: - UIPencilInteractionDelegate (Apple Pencil 2 & Apple Pencil Pro)
+
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onPencilDoubleTap?()
+        }
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        guard squeeze.phase == .ended else { return }
+        let location = squeeze.hoverPose?.location ?? CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        DispatchQueue.main.async { [weak self] in
+            self?.onPencilSqueeze?(location)
         }
     }
 
