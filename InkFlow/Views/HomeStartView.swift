@@ -112,6 +112,9 @@ struct HomeStartView: View {
     let onCreateCustomNote: () -> Void
 
     @State private var searchText: String = ""
+    @State private var isSelectionMode: Bool = false
+    @State private var selectedNoteIds: Set<UUID> = []
+    @State private var showBulkDeleteConfirm: Bool = false
 
     private var recentNotes: [NoteItem] {
         let sorted = store.notes.sorted { $0.updatedAt > $1.updatedAt }
@@ -123,65 +126,55 @@ struct HomeStartView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
-                    // Header Banner
-                    HStack(alignment: .center) {
-                        VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 22) {
+                    // Clean Minimal Header
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("InkFlow")
-                                .font(.largeTitle.weight(.bold))
-                            Text("Chọn tài liệu để tiếp tục, nhập PDF take note hoặc tạo trang viết mới")
+                                .font(.system(size: 32, weight: .bold, design: .rounded))
+                            Text("\(store.notes.count) tài liệu • \(store.subjects.count) môn học")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
+
                         Spacer()
+
                         Button(action: onOpenLibrary) {
-                            Label("Thư viện & Môn học", systemImage: "folder.fill")
+                            Label("Thư viện", systemImage: "folder.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 9)
-                                .background(Color(.secondarySystemFill))
+                                .background(Color(.secondarySystemGroupedBackground))
+                                .clipShape(Capsule())
+                                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                        }
+
+                        Button(action: onImportPDF) {
+                            Label("Take Note PDF", systemImage: "doc.badge.arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(Color.red.opacity(0.12))
+                                .foregroundStyle(.red)
+                                .clipShape(Capsule())
+                        }
+
+                        Button(action: onCreateCustomNote) {
+                            Label("Tạo mới", systemImage: "plus")
+                                .font(.subheadline.weight(.bold))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .background(Color.blue)
+                                .foregroundStyle(.white)
                                 .clipShape(Capsule())
                         }
                     }
 
-                    // 3 Primary Action Cards
-                    LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: 16),
-                            GridItem(.flexible(), spacing: 16),
-                            GridItem(.flexible(), spacing: 16)
-                        ],
-                        spacing: 16
-                    ) {
-                        quickActionCard(
-                            title: "Tạo tài liệu mới",
-                            subtitle: "11 mẫu giấy take note & 7 màu nền",
-                            icon: "square.and.pencil",
-                            gradient: [Color.blue, Color.indigo],
-                            action: onCreateCustomNote
-                        )
-
-                        quickActionCard(
-                            title: "Take Note PDF",
-                            subtitle: "Nhập file PDF từ Tệp để viết trực tiếp",
-                            icon: "doc.richtext.fill",
-                            gradient: [Color.red, Color.orange],
-                            action: onImportPDF
-                        )
-
-                        quickActionCard(
-                            title: "Mở Thư viện",
-                            subtitle: "\(store.subjects.count) môn học • \(store.notes.count) tài liệu",
-                            icon: "books.vertical.fill",
-                            gradient: [Color.teal, Color.blue],
-                            action: onOpenLibrary
-                        )
-                    }
-
-                    // Quick Create by Popular Paper Templates
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Tạo nhanh theo loại giấy")
-                            .font(.headline)
+                    // Compact Quick Templates Strip
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Mẫu giấy phổ biến")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
@@ -193,50 +186,151 @@ struct HomeStartView: View {
                                 quickTemplateChip(.twoColumn, color: .white)
                                 quickTemplateChip(.checklist, color: .softMint)
                                 quickTemplateChip(.dailyPlanner, color: .cream)
+                                quickTemplateChip(.weeklyPlanner, color: .softBlue)
+                                quickTemplateChip(.isometric, color: .white)
+                                quickTemplateChip(.musicSheet, color: .cream)
+                                quickTemplateChip(.flashcards, color: .white)
                             }
                         }
                     }
 
-                    // Existing Documents Picker
+                    // Documents Section Header + Multi-Select Controls
                     VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            Text("Chọn tài liệu để làm việc (\(recentNotes.count))")
+                        HStack(spacing: 10) {
+                            Text("Tài liệu của bạn")
                                 .font(.title3.weight(.bold))
+
                             Spacer()
-                            if !store.notes.isEmpty {
-                                Button("Xem tất cả →", action: onOpenLibrary)
-                                    .font(.subheadline.weight(.medium))
+
+                            if isSelectionMode {
+                                Button(selectedNoteIds.count == recentNotes.count ? "Bỏ chọn hết" : "Chọn tất cả") {
+                                    if selectedNoteIds.count == recentNotes.count {
+                                        selectedNoteIds.removeAll()
+                                    } else {
+                                        selectedNoteIds = Set(recentNotes.map { $0.id })
+                                    }
+                                }
+                                .font(.subheadline.weight(.medium))
+
+                                if !selectedNoteIds.isEmpty {
+                                    Button(role: .destructive) {
+                                        showBulkDeleteConfirm = true
+                                    } label: {
+                                        Label("Xóa (\(selectedNoteIds.count))", systemImage: "trash.fill")
+                                            .font(.subheadline.weight(.semibold))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(Color.red)
+                                            .foregroundStyle(.white)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+
+                                Button("Xong") {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        isSelectionMode = false
+                                        selectedNoteIds.removeAll()
+                                    }
+                                }
+                                .font(.subheadline.weight(.bold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color(.secondarySystemFill))
+                                .clipShape(Capsule())
+                            } else {
+                                if !recentNotes.isEmpty {
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            isSelectionMode = true
+                                            selectedNoteIds.removeAll()
+                                        }
+                                    } label: {
+                                        Label("Chọn để xóa", systemImage: "checkmark.circle")
+                                            .font(.subheadline.weight(.medium))
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(Color(.secondarySystemGroupedBackground))
+                                            .clipShape(Capsule())
+                                    }
+                                }
                             }
                         }
 
-                        if recentNotes.isEmpty {
-                            VStack(spacing: 10) {
-                                Image(systemName: "doc.badge.plus")
-                                    .font(.system(size: 40))
-                                    .foregroundStyle(.secondary)
-                                Text("Chưa có tài liệu nào")
-                                    .font(.headline)
-                                Text("Bấm \"Tạo tài liệu mới\" hoặc \"Take Note PDF\" ở phía trên để bắt đầu.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 180, maximum: 225), spacing: 18)],
+                            spacing: 20
+                        ) {
+                            // Quick "+ Add Document" Tile
+                            Button(action: onCreateCustomNote) {
+                                VStack(spacing: 10) {
+                                    Image(systemName: "plus.circle.fill")
+                                        .font(.system(size: 38))
+                                        .foregroundStyle(.blue)
+                                    Text("Thêm tài liệu")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                }
+                                .frame(height: 210)
+                                .frame(maxWidth: .infinity)
+                                .background(Color(.secondarySystemGroupedBackground))
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14)
+                                        .strokeBorder(Color.blue.opacity(0.35), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                                )
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 36)
-                            .background(Color(.secondarySystemGroupedBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                        } else {
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 185, maximum: 230), spacing: 18)],
-                                spacing: 20
-                            ) {
-                                ForEach(recentNotes) { note in
+                            .buttonStyle(.plain)
+
+                            ForEach(recentNotes) { note in
+                                let isSelected = selectedNoteIds.contains(note.id)
+                                ZStack(alignment: .topLeading) {
                                     NoteThumbnailCard(
                                         note: note,
                                         subject: store.subjects.first(where: { $0.id == note.subjectId }),
                                         thumbnail: store.loadThumbnail(for: note.id),
-                                        onOpen: { onOpenNote(note.id) },
-                                        onToggleFavorite: { store.toggleFavorite(noteId: note.id) }
+                                        onOpen: {
+                                            if isSelectionMode {
+                                                toggleSelection(for: note.id)
+                                            } else {
+                                                onOpenNote(note.id)
+                                            }
+                                        },
+                                        onToggleFavorite: {
+                                            if isSelectionMode {
+                                                toggleSelection(for: note.id)
+                                            } else {
+                                                store.toggleFavorite(noteId: note.id)
+                                            }
+                                        }
                                     )
+                                    .opacity(isSelectionMode && !isSelected ? 0.8 : 1.0)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12)
+                                            .strokeBorder(isSelected ? Color.blue : Color.clear, lineWidth: 3)
+                                            .frame(height: 210),
+                                        alignment: .top
+                                    )
+                                    .contextMenu {
+                                        Button {
+                                            store.toggleFavorite(noteId: note.id)
+                                        } label: {
+                                            Label(note.isFavorite ? "Bỏ yêu thích" : "Yêu thích", systemImage: "star")
+                                        }
+                                        Button(role: .destructive) {
+                                            store.deleteNote(id: note.id)
+                                        } label: {
+                                            Label("Xóa tài liệu", systemImage: "trash")
+                                        }
+                                    }
+
+                                    if isSelectionMode {
+                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                            .font(.title2)
+                                            .foregroundStyle(isSelected ? .blue : .secondary)
+                                            .background(Circle().fill(.white.opacity(0.9)))
+                                            .padding(10)
+                                            .onTapGesture { toggleSelection(for: note.id) }
+                                    }
                                 }
                             }
                         }
@@ -246,6 +340,26 @@ struct HomeStartView: View {
             }
             .background(Color(.systemGroupedBackground))
             .searchable(text: $searchText, prompt: "Tìm nhanh tài liệu hoặc file PDF...")
+            .alert("Xóa \(selectedNoteIds.count) tài liệu đã chọn?", isPresented: $showBulkDeleteConfirm) {
+                Button("Xóa vĩnh viễn", role: .destructive) {
+                    for id in selectedNoteIds {
+                        store.deleteNote(id: id)
+                    }
+                    selectedNoteIds.removeAll()
+                    isSelectionMode = false
+                }
+                Button("Hủy", role: .cancel) {}
+            } message: {
+                Text("Các tài liệu và nét viết bên trong sẽ bị xóa khỏi iPad.")
+            }
+        }
+    }
+
+    private func toggleSelection(for id: UUID) {
+        if selectedNoteIds.contains(id) {
+            selectedNoteIds.remove(id)
+        } else {
+            selectedNoteIds.insert(id)
         }
     }
 

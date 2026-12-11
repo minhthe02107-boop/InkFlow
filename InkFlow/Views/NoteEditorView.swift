@@ -14,6 +14,7 @@ struct NoteEditorView: View {
     let onClose: () -> Void
 
     @StateObject private var canvasController = NoteCanvasController()
+    @StateObject private var secondaryCanvasController = NoteCanvasController()
     @StateObject private var audioService = AudioRecorderService()
 
     // Tool & drawing state
@@ -23,11 +24,23 @@ struct NoteEditorView: View {
     @State private var pencilOnly: Bool = true
     @State private var penColorHex: String = "#1C1C1E"
     @State private var penWidth: CGFloat = 3.5
+    @State private var penOpacity: CGFloat = 1.0
     @State private var highlighterColorHex: String = "#FFE600"
     @State private var highlighterWidth: CGFloat = 20.0
+    @State private var highlighterOpacity: CGFloat = 0.35
+    @State private var autoReturnFromEraser: Bool = true
     @State private var favoritePens: [FavoritePenPreset] = FavoritePenPreset.defaults
     @State private var showFavoritesStrip: Bool = true
+    @State private var showLassoTool: Bool = true
+    @State private var showTextTool: Bool = true
+    @State private var showPhotoTool: Bool = true
+    @State private var showHandTool: Bool = true
     @State private var overlays: NoteOverlayData = NoteOverlayData()
+    @State private var secondaryOverlays: NoteOverlayData = NoteOverlayData()
+
+    // Multi-note Split View
+    @State private var secondaryNoteId: UUID?
+    @State private var showSplitNotePicker: Bool = false
 
     // Apple Pencil Pro Squeeze & Double-Tap UI
     @State private var showSqueezePalette: Bool = false
@@ -79,54 +92,153 @@ struct NoteEditorView: View {
                     HStack(spacing: 0) {
                         GeometryReader { geo in
                             ZStack {
-                                NoteCanvasRepresentable(
-                                    noteId: note.id,
-                                    template: note.template,
-                                    paperColor: note.paperColor,
-                                    pageCount: note.pageCount,
-                                    pdfURL: note.hasPDF ? store.pdfURL(for: note.id) : nil,
-                                    pencilOnly: pencilOnly,
-                                    toolMode: toolMode,
-                                    penStyle: penStyle,
-                                    penColorHex: penColorHex,
-                                    penWidth: penWidth,
-                                    highlighterColorHex: highlighterColorHex,
-                                    highlighterWidth: highlighterWidth,
-                                    overlays: overlays,
-                                    loadPageDrawings: { frames in
-                                        store.loadPageDrawings(for: note.id, pageFrames: frames)
-                                    },
-                                    loadImage: { filename in store.loadInsertedImage(filename: filename, for: note.id) },
-                                    controller: canvasController,
-                                    onPageDrawingChanged: { updatedDrawing, pageIndex in
-                                        store.savePageDrawing(updatedDrawing, pageIndex: pageIndex, for: note.id)
-                                    },
-                                    onOverlaysChanged: { updatedOverlays in
-                                        overlays = updatedOverlays
-                                        store.saveOverlays(updatedOverlays, for: note.id)
-                                    },
-                                    onCanvasTappedForText: { point in
-                                        addTextBox(at: point, note: note)
-                                    },
-                                    onImageCopied: { image in
-                                        toolMode = .pen
-                                        savedToPhotosToast = false
-                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                                            copiedImagePreview = image
+                                HStack(spacing: 0) {
+                                    NoteCanvasRepresentable(
+                                        noteId: note.id,
+                                        template: note.template,
+                                        paperColor: note.paperColor,
+                                        pageCount: note.pageCount,
+                                        pdfURL: note.hasPDF ? store.pdfURL(for: note.id) : nil,
+                                        pencilOnly: pencilOnly,
+                                        toolMode: toolMode,
+                                        penStyle: penStyle,
+                                        penColorHex: penColorHex,
+                                        penWidth: penWidth,
+                                        penOpacity: penOpacity,
+                                        highlighterColorHex: highlighterColorHex,
+                                        highlighterWidth: highlighterWidth,
+                                        highlighterOpacity: highlighterOpacity,
+                                        overlays: overlays,
+                                        loadPageDrawings: { frames in
+                                            store.loadPageDrawings(for: note.id, pageFrames: frames)
+                                        },
+                                        loadImage: { filename in store.loadInsertedImage(filename: filename, for: note.id) },
+                                        controller: canvasController,
+                                        onPageDrawingChanged: { updatedDrawing, pageIndex in
+                                            store.savePageDrawing(updatedDrawing, pageIndex: pageIndex, for: note.id)
+                                        },
+                                        onToolStrokeEnded: {
+                                            handleStrokeEnded()
+                                        },
+                                        onOverlaysChanged: { updatedOverlays in
+                                            overlays = updatedOverlays
+                                            store.saveOverlays(updatedOverlays, for: note.id)
+                                        },
+                                        onCanvasTappedForText: { point in
+                                            addTextBox(at: point, note: note)
+                                        },
+                                        onImageCopied: { image in
+                                            toolMode = .pen
+                                            savedToPhotosToast = false
+                                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                                copiedImagePreview = image
+                                            }
+                                        },
+                                        onRegionCaptured: { image in
+                                            toolMode = .pen
+                                            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                                capturedAIImage = CapturedAIImage(image: image)
+                                            }
+                                        },
+                                        onPencilDoubleTap: {
+                                            handlePencilDoubleTap()
+                                        },
+                                        onPencilSqueeze: { location in
+                                            handlePencilSqueeze(at: location, in: geo.size)
                                         }
-                                    },
-                                    onRegionCaptured: { image in
-                                        toolMode = .pen
-                                        capturedAIImage = CapturedAIImage(image: image)
-                                    },
-                                    onPencilDoubleTap: {
-                                        handlePencilDoubleTap()
-                                    },
-                                    onPencilSqueeze: { location in
-                                        handlePencilSqueeze(at: location, in: geo.size)
+                                    )
+                                    .ignoresSafeArea(.container, edges: .bottom)
+
+                                    if let secId = secondaryNoteId,
+                                       let secNote = store.notes.first(where: { $0.id == secId }) {
+                                        Divider()
+                                            .frame(width: 3)
+                                            .background(Color.blue.opacity(0.25))
+
+                                        VStack(spacing: 0) {
+                                            HStack(spacing: 8) {
+                                                Image(systemName: secNote.hasPDF ? "doc.richtext.fill" : secNote.template.systemImage)
+                                                    .font(.caption)
+                                                    .foregroundStyle(secNote.hasPDF ? .red : .blue)
+                                                Text(secNote.title)
+                                                    .font(.caption.weight(.semibold))
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                Button {
+                                                    showSplitNotePicker = true
+                                                } label: {
+                                                    Text("Đổi tài liệu")
+                                                        .font(.caption2.weight(.medium))
+                                                }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.mini)
+
+                                                Button {
+                                                    withAnimation { secondaryNoteId = nil }
+                                                } label: {
+                                                    Image(systemName: "xmark.circle.fill")
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Color(.secondarySystemBackground))
+
+                                            NoteCanvasRepresentable(
+                                                noteId: secNote.id,
+                                                template: secNote.template,
+                                                paperColor: secNote.paperColor,
+                                                pageCount: secNote.pageCount,
+                                                pdfURL: secNote.hasPDF ? store.pdfURL(for: secNote.id) : nil,
+                                                pencilOnly: pencilOnly,
+                                                toolMode: toolMode,
+                                                penStyle: penStyle,
+                                                penColorHex: penColorHex,
+                                                penWidth: penWidth,
+                                                penOpacity: penOpacity,
+                                                highlighterColorHex: highlighterColorHex,
+                                                highlighterWidth: highlighterWidth,
+                                                highlighterOpacity: highlighterOpacity,
+                                                overlays: secondaryOverlays,
+                                                loadPageDrawings: { frames in
+                                                    store.loadPageDrawings(for: secNote.id, pageFrames: frames)
+                                                },
+                                                loadImage: { filename in store.loadInsertedImage(filename: filename, for: secNote.id) },
+                                                controller: secondaryCanvasController,
+                                                onPageDrawingChanged: { updatedDrawing, pageIndex in
+                                                    store.savePageDrawing(updatedDrawing, pageIndex: pageIndex, for: secNote.id)
+                                                },
+                                                onToolStrokeEnded: {
+                                                    handleStrokeEnded()
+                                                },
+                                                onOverlaysChanged: { updatedOverlays in
+                                                    secondaryOverlays = updatedOverlays
+                                                    store.saveOverlays(updatedOverlays, for: secNote.id)
+                                                },
+                                                onCanvasTappedForText: { _ in },
+                                                onImageCopied: { image in
+                                                    toolMode = .pen
+                                                    savedToPhotosToast = false
+                                                    withAnimation { copiedImagePreview = image }
+                                                },
+                                                onRegionCaptured: { image in
+                                                    toolMode = .pen
+                                                    withAnimation { capturedAIImage = CapturedAIImage(image: image) }
+                                                },
+                                                onPencilDoubleTap: {
+                                                    handlePencilDoubleTap()
+                                                },
+                                                onPencilSqueeze: { location in
+                                                    handlePencilSqueeze(at: location, in: geo.size)
+                                                }
+                                            )
+                                            .ignoresSafeArea(.container, edges: .bottom)
+                                        }
+                                        .onAppear {
+                                            secondaryOverlays = store.loadOverlays(for: secNote.id)
+                                        }
                                     }
-                                )
-                                .ignoresSafeArea(.container, edges: .bottom)
+                                }
 
                                 // Apple Pencil Pro Double-Tap visual feedback pill
                                 if let toast = pencilGestureToast {
@@ -148,9 +260,9 @@ struct NoteEditorView: View {
                                     .transition(.opacity.combined(with: .scale(scale: 0.92)))
                                 }
 
-                                // Apple Pencil Pro Squeeze Floating Quick Palette
+                                // Apple Pencil Pro Squeeze Curved Radial Arc Menu
                                 if showSqueezePalette {
-                                    Color.black.opacity(0.08)
+                                    Color.black.opacity(0.05)
                                         .ignoresSafeArea()
                                         .onTapGesture {
                                             withAnimation(.easeOut(duration: 0.16)) {
@@ -158,12 +270,40 @@ struct NoteEditorView: View {
                                             }
                                         }
 
-                                    squeezeQuickPaletteView
-                                        .position(
-                                            x: min(max(195, squeezeAnchorPoint.x), max(195, geo.size.width - 195)),
-                                            y: min(max(135, squeezeAnchorPoint.y), max(135, geo.size.height - 135))
-                                        )
-                                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                                    SqueezeArcPaletteView(
+                                        toolMode: $toolMode,
+                                        penStyle: $penStyle,
+                                        penColorHex: $penColorHex,
+                                        highlighterColorHex: $highlighterColorHex,
+                                        canUndo: canvasController.canUndo,
+                                        canRedo: canvasController.canRedo,
+                                        onUndo: { canvasController.undo() },
+                                        onRedo: { canvasController.redo() },
+                                        onClose: {
+                                            withAnimation(.easeOut(duration: 0.16)) {
+                                                showSqueezePalette = false
+                                            }
+                                        }
+                                    )
+                                    .position(
+                                        x: min(max(180, squeezeAnchorPoint.x), max(180, geo.size.width - 180)),
+                                        y: min(max(120, squeezeAnchorPoint.y - 75), max(120, geo.size.height - 120))
+                                    )
+                                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                                }
+
+                                // Floating Resizable & Draggable Gemini AI Window
+                                if let aiItem = capturedAIImage {
+                                    FloatingAIWindowView(
+                                        capturedImage: aiItem.image,
+                                        containerSize: geo.size,
+                                        onClose: {
+                                            withAnimation(.easeOut(duration: 0.18)) {
+                                                capturedAIImage = nil
+                                            }
+                                        }
+                                    )
+                                    .transition(.scale(scale: 0.92).combined(with: .opacity))
                                 }
                             }
                         }
@@ -228,9 +368,8 @@ struct NoteEditorView: View {
                         ShareSheet(items: [exportedPDFURL])
                     }
                 }
-                .sheet(item: $capturedAIImage) { item in
-                    AskAISheetView(capturedImage: item.image)
-                        .presentationDetents([.large])
+                .sheet(isPresented: $showSplitNotePicker) {
+                    splitNotePickerSheet(currentNoteId: note.id)
                 }
                 .alert("Thông báo", isPresented: Binding(
                     get: { exportErrorMessage != nil || audioService.errorMessage != nil },
@@ -379,39 +518,47 @@ struct NoteEditorView: View {
                     }
 
                     // Lasso
-                    toolPillButton(
-                        icon: "lasso",
-                        isActive: toolMode == .lasso,
-                        activeTint: .blue
-                    ) {
-                        toolMode = .lasso
+                    if showLassoTool {
+                        toolPillButton(
+                            icon: "lasso",
+                            isActive: toolMode == .lasso,
+                            activeTint: .blue
+                        ) {
+                            toolMode = .lasso
+                        }
                     }
 
                     // Text Box
-                    toolPillButton(
-                        icon: "t.square",
-                        isActive: toolMode == .text,
-                        activeTint: .blue
-                    ) {
-                        toolMode = .text
+                    if showTextTool {
+                        toolPillButton(
+                            icon: "t.square",
+                            isActive: toolMode == .text,
+                            activeTint: .blue
+                        ) {
+                            toolMode = .text
+                        }
                     }
 
                     // Insert Photo
-                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                        Image(systemName: "photo.badge.plus")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: 34, height: 34)
+                    if showPhotoTool {
+                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                            Image(systemName: "photo.badge.plus")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .frame(width: 34, height: 34)
+                        }
+                        .help("Chèn ảnh vào trang")
                     }
-                    .help("Chèn ảnh vào trang")
 
                     // Hand / Pan
-                    toolPillButton(
-                        icon: "hand.raised.fill",
-                        isActive: toolMode == .hand,
-                        activeTint: .teal
-                    ) {
-                        toolMode = .hand
+                    if showHandTool {
+                        toolPillButton(
+                            icon: "hand.raised.fill",
+                            isActive: toolMode == .hand,
+                            activeTint: .teal
+                        ) {
+                            toolMode = .hand
+                        }
                     }
 
                     // Toggle Notability Favorite Pens Bar
@@ -481,8 +628,22 @@ struct NoteEditorView: View {
 
             Spacer(minLength: 4)
 
-            // Right controls: Mic, Paper Settings, Page Manager
+            // Right controls: Split View, Mic, Paper Settings, Page Manager
             HStack(spacing: 6) {
+                Button {
+                    if secondaryNoteId != nil {
+                        withAnimation { secondaryNoteId = nil }
+                    } else {
+                        showSplitNotePicker = true
+                    }
+                } label: {
+                    Image(systemName: secondaryNoteId != nil ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+                        .font(.body)
+                        .foregroundStyle(secondaryNoteId != nil ? .blue : .primary)
+                        .frame(width: 32, height: 34)
+                }
+                .help("Mở song song 2 tài liệu (PDF / Giấy note)")
+
                 Button {
                     audioService.toggleRecording { saved in
                         if saved {
@@ -585,11 +746,13 @@ struct NoteEditorView: View {
                             if preset.isHighlighter {
                                 highlighterColorHex = preset.colorHex
                                 highlighterWidth = CGFloat(preset.width)
+                                highlighterOpacity = CGFloat(preset.opacity)
                                 toolMode = .highlighter
                             } else {
                                 penStyle = preset.style
                                 penColorHex = preset.colorHex
                                 penWidth = CGFloat(preset.width)
+                                penOpacity = CGFloat(preset.opacity)
                                 toolMode = .pen
                             }
                         } label: {
@@ -633,6 +796,7 @@ struct NoteEditorView: View {
                             style: penStyle,
                             colorHex: (toolMode == .highlighter) ? highlighterColorHex : penColorHex,
                             width: Double((toolMode == .highlighter) ? highlighterWidth : penWidth),
+                            opacity: Double((toolMode == .highlighter) ? highlighterOpacity : penOpacity),
                             isHighlighter: (toolMode == .highlighter)
                         )
                         favoritePens.append(newPreset)
@@ -887,7 +1051,7 @@ struct NoteEditorView: View {
             HStack(spacing: 10) {
                 ForEach(SubjectPalette.inkColors, id: \.self) { hex in
                     Circle()
-                        .fill(Color(hex: hex))
+                        .fill(Color(hex: hex).opacity(penOpacity))
                         .frame(width: 30, height: 30)
                         .overlay {
                             Circle()
@@ -903,6 +1067,19 @@ struct NoteEditorView: View {
                             toolMode = .pen
                         }
                 }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Đậm nhạt (Opacity)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(Int(penOpacity * 100))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $penOpacity, in: 0.2...1.0, step: 0.05)
             }
         }
         .padding(16)
@@ -1106,6 +1283,18 @@ struct NoteEditorView: View {
                 }
                 Slider(value: $highlighterWidth, in: 10...36, step: 2)
             }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Đậm nhạt (Opacity)")
+                        .font(.subheadline)
+                    Spacer()
+                    Text("\(Int(highlighterOpacity * 100))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $highlighterOpacity, in: 0.15...0.75, step: 0.05)
+            }
         }
         .padding(16)
         .frame(width: 260)
@@ -1122,6 +1311,11 @@ struct NoteEditorView: View {
             }
             .pickerStyle(.segmented)
 
+            Toggle(isOn: $autoReturnFromEraser) {
+                Text("Tẩy xong tự về bút chính")
+                    .font(.subheadline)
+            }
+
             Divider()
 
             Button(role: .destructive) {
@@ -1134,7 +1328,7 @@ struct NoteEditorView: View {
             .buttonStyle(.bordered)
         }
         .padding(16)
-        .frame(width: 250)
+        .frame(width: 260)
     }
 
     private func paperAndNoteSettingsPopover(for note: NoteItem) -> some View {
@@ -1235,6 +1429,21 @@ struct NoteEditorView: View {
 
             Divider()
 
+            Text("Tùy chỉnh thanh công cụ")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 6) {
+                Toggle("Hiện thanh Bút nhanh", isOn: $showFavoritesStrip)
+                Toggle("Hiện công cụ Lasso", isOn: $showLassoTool)
+                Toggle("Hiện công cụ Chữ (T)", isOn: $showTextTool)
+                Toggle("Hiện nút Chèn Ảnh", isOn: $showPhotoTool)
+                Toggle("Hiện công cụ Bàn tay", isOn: $showHandTool)
+            }
+            .font(.caption)
+
+            Divider()
+
             Button {
                 showPaperPopover = false
                 canvasController.resetZoom()
@@ -1245,7 +1454,7 @@ struct NoteEditorView: View {
             }
         }
         .padding(16)
-        .frame(width: 280)
+        .frame(width: 290)
     }
 
     // MARK: - Right Page Manager Drawer
@@ -1311,7 +1520,68 @@ struct NoteEditorView: View {
         }
     }
 
+    // MARK: - Split View Note Picker
+
+    private func splitNotePickerSheet(currentNoteId: UUID) -> some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        let created = store.createNote(subjectId: nil, template: .lined, paperColor: .white)
+                        secondaryNoteId = created.id
+                        showSplitNotePicker = false
+                    } label: {
+                        Label("Tạo trang giấy Take Note mới bên cạnh", systemImage: "plus.rectangle.on.rectangle")
+                            .font(.headline)
+                            .foregroundStyle(.blue)
+                    }
+                }
+
+                Section("Chọn tài liệu mở song song (PDF / Ghi chú)") {
+                    ForEach(store.notes.filter { $0.id != currentNoteId }) { item in
+                        Button {
+                            secondaryNoteId = item.id
+                            showSplitNotePicker = false
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: item.hasPDF ? "doc.richtext.fill" : item.template.systemImage)
+                                    .foregroundStyle(item.hasPDF ? .red : .blue)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title)
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                    Text("\(item.pageCount) trang • \(item.template.displayName)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if secondaryNoteId == item.id {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.blue)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Mở song song 2 tài liệu")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { showSplitNotePicker = false }
+                }
+            }
+        }
+    }
+
     // MARK: - Helpers
+
+    private func handleStrokeEnded() {
+        guard autoReturnFromEraser,
+              (toolMode == .eraserObject || toolMode == .eraserPixel) else { return }
+        let target = (previousToolMode == .highlighter) ? EditorToolMode.highlighter : EditorToolMode.pen
+        toolMode = target
+    }
 
     private func handlePencilDoubleTap() {
         let feedbackMessage: String

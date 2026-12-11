@@ -291,6 +291,118 @@ enum PageLayoutMetrics {
                 drawLabel("MỤC TIÊU ƯU TIÊN", at: CGPoint(x: midX + 18, y: headerY + 10))
                 drawLabel("GHI CHÚ & TỔNG KẾT", at: CGPoint(x: midX + 18, y: priorityBottomY + 10))
             }
+
+        case .weeklyPlanner:
+            let headerY = rect.minY + 76
+            let bodyRect = CGRect(x: rect.minX + 24, y: headerY, width: rect.width - 48, height: rect.height - 104)
+            let colW = bodyRect.width / 2.0
+            let rowH = bodyRect.height / 4.0
+            let dayNames = ["THỨ 2", "THỨ 3", "THỨ 4", "THỨ 5", "THỨ 6", "THỨ 7", "CHỦ NHẬT", "GHI CHÚ TUẦN"]
+
+            context.setStrokeColor(strongLineColor)
+            context.setLineWidth(1.3)
+            context.stroke(bodyRect)
+            context.move(to: CGPoint(x: bodyRect.midX, y: bodyRect.minY))
+            context.addLine(to: CGPoint(x: bodyRect.midX, y: bodyRect.maxY))
+            for r in 1..<4 {
+                let y = bodyRect.minY + CGFloat(r) * rowH
+                context.move(to: CGPoint(x: bodyRect.minX, y: y))
+                context.addLine(to: CGPoint(x: bodyRect.maxX, y: y))
+            }
+            context.strokePath()
+
+            if rect.width >= 400 {
+                drawLabel("KẾ HOẠCH TUẦN (WEEKLY PLANNER)", at: CGPoint(x: rect.minX + 26, y: rect.minY + 30), size: 13)
+                for idx in 0..<8 {
+                    let col = idx % 2
+                    let row = idx / 2
+                    let origin = CGPoint(
+                        x: bodyRect.minX + CGFloat(col) * colW + 12,
+                        y: bodyRect.minY + CGFloat(row) * rowH + 10
+                    )
+                    drawLabel(dayNames[idx], at: origin, size: 11, weight: .bold)
+                }
+            }
+
+        case .isometric:
+            let step: CGFloat = 32
+            let dx = step * cos(.pi / 6)
+            let dy = step * sin(.pi / 6)
+            context.setStrokeColor(lineColor)
+            context.setLineWidth(0.75)
+
+            // Vertical lines
+            var x = rect.minX + dx
+            while x < rect.maxX {
+                context.move(to: CGPoint(x: x, y: rect.minY))
+                context.addLine(to: CGPoint(x: x, y: rect.maxY))
+                x += dx
+            }
+
+            // Diagonal +30 deg and -30 deg lines
+            let span = rect.width + rect.height
+            var offset: CGFloat = -rect.height
+            while offset < span {
+                let start1 = CGPoint(x: rect.minX, y: rect.minY + offset)
+                let end1 = CGPoint(x: rect.maxX, y: rect.minY + offset + (rect.width / dx) * dy)
+                context.move(to: start1)
+                context.addLine(to: end1)
+
+                let start2 = CGPoint(x: rect.minX, y: rect.minY + offset)
+                let end2 = CGPoint(x: rect.maxX, y: rect.minY + offset - (rect.width / dx) * dy)
+                context.move(to: start2)
+                context.addLine(to: end2)
+                offset += step
+            }
+            context.strokePath()
+
+        case .musicSheet:
+            let staffSpacing: CGFloat = 10
+            let groupSpacing: CGFloat = 96
+            var y = rect.minY + 86
+            context.setStrokeColor(strongLineColor)
+            context.setLineWidth(1.0)
+            while y + staffSpacing * 4 < rect.maxY - 36 {
+                for lineIdx in 0..<5 {
+                    let ly = y + CGFloat(lineIdx) * staffSpacing
+                    context.move(to: CGPoint(x: rect.minX + 32, y: ly))
+                    context.addLine(to: CGPoint(x: rect.maxX - 32, y: ly))
+                }
+                y += groupSpacing
+            }
+            context.strokePath()
+
+        case .flashcards:
+            let marginX: CGFloat = 28
+            let marginY: CGFloat = 44
+            let cardArea = CGRect(x: rect.minX + marginX, y: rect.minY + marginY, width: rect.width - marginX * 2, height: rect.height - marginY * 2)
+            let colW = cardArea.width / 2.0
+            let rowH = cardArea.height / 4.0
+
+            context.setStrokeColor(strongLineColor)
+            context.setLineWidth(1.4)
+            context.stroke(cardArea)
+            context.move(to: CGPoint(x: cardArea.midX, y: cardArea.minY))
+            context.addLine(to: CGPoint(x: cardArea.midX, y: cardArea.maxY))
+            for r in 1..<4 {
+                let y = cardArea.minY + CGFloat(r) * rowH
+                context.move(to: CGPoint(x: cardArea.minX, y: y))
+                context.addLine(to: CGPoint(x: cardArea.maxX, y: y))
+            }
+            context.strokePath()
+
+            // Subtle divider inside each flashcard
+            context.setStrokeColor(lineColor)
+            context.setLineWidth(0.9)
+            context.setLineDash(phase: 0, lengths: [5, 4])
+            for r in 0..<4 {
+                let midCardY = cardArea.minY + CGFloat(r) * rowH + rowH * 0.42
+                context.move(to: CGPoint(x: cardArea.minX + 12, y: midCardY))
+                context.addLine(to: CGPoint(x: cardArea.midX - 12, y: midCardY))
+                context.move(to: CGPoint(x: cardArea.midX + 12, y: midCardY))
+                context.addLine(to: CGPoint(x: cardArea.maxX - 12, y: midCardY))
+            }
+            context.strokePath()
         }
 
         context.restoreGState()

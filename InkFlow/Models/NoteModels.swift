@@ -14,6 +14,10 @@ enum PaperTemplate: String, Codable, CaseIterable, Identifiable {
     case twoColumn
     case checklist
     case dailyPlanner
+    case weeklyPlanner
+    case isometric
+    case musicSheet
+    case flashcards
 
     var id: String { rawValue }
 
@@ -30,6 +34,10 @@ enum PaperTemplate: String, Codable, CaseIterable, Identifiable {
         case .twoColumn: return "Chia 2 cột"
         case .checklist: return "To-Do Checklist"
         case .dailyPlanner: return "Kế hoạch ngày"
+        case .weeklyPlanner: return "Kế hoạch tuần"
+        case .isometric: return "Lưới 3D Isometric"
+        case .musicSheet: return "Khuông nhạc"
+        case .flashcards: return "Thẻ học từ vựng"
         }
     }
 
@@ -46,6 +54,10 @@ enum PaperTemplate: String, Codable, CaseIterable, Identifiable {
         case .twoColumn: return "rectangle.split.2x1"
         case .checklist: return "checklist"
         case .dailyPlanner: return "calendar.day.timeline.left"
+        case .weeklyPlanner: return "calendar"
+        case .isometric: return "cube"
+        case .musicSheet: return "music.note.list"
+        case .flashcards: return "rectangle.grid.2x2"
         }
     }
 }
@@ -151,6 +163,7 @@ struct FavoritePenPreset: Identifiable, Codable, Equatable {
     var style: PenStyle
     var colorHex: String
     var width: Double
+    var opacity: Double
     var isHighlighter: Bool
 
     init(
@@ -158,21 +171,23 @@ struct FavoritePenPreset: Identifiable, Codable, Equatable {
         style: PenStyle = .ballpoint,
         colorHex: String,
         width: Double,
+        opacity: Double = 1.0,
         isHighlighter: Bool = false
     ) {
         self.id = id
         self.style = style
         self.colorHex = colorHex
         self.width = width
+        self.opacity = opacity
         self.isHighlighter = isHighlighter
     }
 
     static let defaults: [FavoritePenPreset] = [
-        FavoritePenPreset(style: .ballpoint, colorHex: "#1C1C1E", width: 2.5, isHighlighter: false),
-        FavoritePenPreset(style: .ballpoint, colorHex: "#007AFF", width: 3.0, isHighlighter: false),
-        FavoritePenPreset(style: .fountain, colorHex: "#FF3B30", width: 3.5, isHighlighter: false),
-        FavoritePenPreset(style: .ballpoint, colorHex: "#34C759", width: 3.0, isHighlighter: false),
-        FavoritePenPreset(style: .monoline, colorHex: "#FFE600", width: 20.0, isHighlighter: true)
+        FavoritePenPreset(style: .ballpoint, colorHex: "#1C1C1E", width: 2.5, opacity: 1.0, isHighlighter: false),
+        FavoritePenPreset(style: .ballpoint, colorHex: "#007AFF", width: 3.0, opacity: 1.0, isHighlighter: false),
+        FavoritePenPreset(style: .fountain, colorHex: "#FF3B30", width: 3.5, opacity: 1.0, isHighlighter: false),
+        FavoritePenPreset(style: .ballpoint, colorHex: "#34C759", width: 3.0, opacity: 0.85, isHighlighter: false),
+        FavoritePenPreset(style: .monoline, colorHex: "#FFE600", width: 20.0, opacity: 0.35, isHighlighter: true)
     ]
 }
 

@@ -56,13 +56,16 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     let penStyle: PenStyle
     let penColorHex: String
     let penWidth: CGFloat
+    let penOpacity: CGFloat
     let highlighterColorHex: String
     let highlighterWidth: CGFloat
+    let highlighterOpacity: CGFloat
     let overlays: NoteOverlayData
     let loadPageDrawings: ([CGRect]) -> [Int: PKDrawing]
     let loadImage: (String) -> UIImage?
     let controller: NoteCanvasController
     let onPageDrawingChanged: (PKDrawing, Int) -> Void
+    let onToolStrokeEnded: () -> Void
     let onOverlaysChanged: (NoteOverlayData) -> Void
     let onCanvasTappedForText: (CGPoint) -> Void
     let onImageCopied: (UIImage) -> Void
@@ -73,6 +76,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> NoteCanvasViewController {
         let vc = NoteCanvasViewController()
         vc.onPageDrawingChanged = onPageDrawingChanged
+        vc.onToolStrokeEnded = onToolStrokeEnded
         vc.onOverlaysChanged = onOverlaysChanged
         vc.onCanvasTappedForText = onCanvasTappedForText
         vc.onImageCopied = onImageCopied
@@ -99,8 +103,10 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
             penStyle: penStyle,
             penColorHex: penColorHex,
             penWidth: penWidth,
+            penOpacity: penOpacity,
             highlighterColorHex: highlighterColorHex,
             highlighterWidth: highlighterWidth,
+            highlighterOpacity: highlighterOpacity,
             overlays: overlays
         )
         return vc
@@ -109,6 +115,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: NoteCanvasViewController, context: Context) {
         controller.viewController = uiViewController
         uiViewController.onPageDrawingChanged = onPageDrawingChanged
+        uiViewController.onToolStrokeEnded = onToolStrokeEnded
         uiViewController.onOverlaysChanged = onOverlaysChanged
         uiViewController.onCanvasTappedForText = onCanvasTappedForText
         uiViewController.onImageCopied = onImageCopied
@@ -128,8 +135,10 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
             penStyle: penStyle,
             penColorHex: penColorHex,
             penWidth: penWidth,
+            penOpacity: penOpacity,
             highlighterColorHex: highlighterColorHex,
             highlighterWidth: highlighterWidth,
+            highlighterOpacity: highlighterOpacity,
             overlays: overlays
         )
     }
@@ -168,6 +177,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     private var isSystemToolPickerShown = false
 
     var onPageDrawingChanged: ((PKDrawing, Int) -> Void)?
+    var onToolStrokeEnded: (() -> Void)?
     var onOverlaysChanged: ((NoteOverlayData) -> Void)?
     var onCanvasTappedForText: ((CGPoint) -> Void)?
     var onImageCopied: ((UIImage) -> Void)?
@@ -287,8 +297,10 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         penStyle: PenStyle,
         penColorHex: String,
         penWidth: CGFloat,
+        penOpacity: CGFloat,
         highlighterColorHex: String,
         highlighterWidth: CGFloat,
+        highlighterOpacity: CGFloat,
         overlays: NoteOverlayData
     ) {
         let isSwitchingNote = (currentNoteId != noteId)
@@ -338,8 +350,10 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
             pencilOnly: pencilOnly,
             penColorHex: penColorHex,
             penWidth: penWidth,
+            penOpacity: penOpacity,
             highlighterColorHex: highlighterColorHex,
-            highlighterWidth: highlighterWidth
+            highlighterWidth: highlighterWidth,
+            highlighterOpacity: highlighterOpacity
         )
 
         let isSnip = (toolMode == .snipAI || toolMode == .copyImage)
@@ -375,8 +389,10 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         pencilOnly: Bool,
         penColorHex: String,
         penWidth: CGFloat,
+        penOpacity: CGFloat,
         highlighterColorHex: String,
-        highlighterWidth: CGFloat
+        highlighterWidth: CGFloat,
+        highlighterOpacity: CGFloat
     ) {
         let activeTool: PKTool?
         let isDrawingTool: Bool
@@ -384,12 +400,13 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         switch toolMode {
         case .pen:
             isDrawingTool = true
-            activeTool = makePenTool(style: penStyle, color: UIColor(hex: penColorHex), width: penWidth)
+            let inkColor = UIColor(hex: penColorHex).withAlphaComponent(max(0.15, min(1.0, penOpacity)))
+            activeTool = makePenTool(style: penStyle, color: inkColor, width: penWidth)
         case .highlighter:
             isDrawingTool = true
             activeTool = PKInkingTool(
                 .marker,
-                color: UIColor(hex: highlighterColorHex).withAlphaComponent(0.35),
+                color: UIColor(hex: highlighterColorHex).withAlphaComponent(max(0.15, min(0.85, highlighterOpacity))),
                 width: highlighterWidth
             )
         case .eraserObject:
@@ -812,6 +829,12 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         }
         notifyUndoState()
         scheduleSave(forPage: pageIndex)
+    }
+
+    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onToolStrokeEnded?()
+        }
     }
 }
 
