@@ -434,10 +434,21 @@ final class SinglePageView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func renderPDFIfNeeded(targetScale: CGFloat, cache: NSCache<NSString, UIImage>, docKey: String) {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Precompute shadowPath so CoreAnimation avoids offscreen shadow passes at 120Hz
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 4).cgPath
+    }
+
+    func renderPDFIfNeeded(
+        targetScale: CGFloat,
+        cache: NSCache<NSString, UIImage>,
+        docKey: String,
+        isStillVisible: @escaping () -> Bool
+    ) {
         guard let page = pdfPage else { return }
-        let clampedScale = min(3.0, max(1.0, (targetScale * 2.0).rounded() / 2.0))
-        if pdfImageView.image != nil, abs(renderedScale - clampedScale) < 0.25 {
+        let clampedScale = min(2.5, max(1.0, (targetScale * 2.0).rounded() / 2.0))
+        if pdfImageView.image != nil, abs(renderedScale - clampedScale) < 0.35 {
             return
         }
 
@@ -448,12 +459,24 @@ final class SinglePageView: UIView {
             return
         }
 
+        // If a higher-res render isn't cached yet, show any lower-res cached image immediately
+        if pdfImageView.image == nil {
+            for fallbackScale in [15, 10, 20] {
+                let fallbackKey = "\(docKey)_p\(pageNumber)_s\(fallbackScale)" as NSString
+                if let fallback = cache.object(forKey: fallbackKey) {
+                    pdfImageView.image = fallback
+                    break
+                }
+            }
+        }
+
         renderGeneration += 1
         let generation = renderGeneration
         let targetSize = bounds.size
         guard targetSize.width > 10, targetSize.height > 10 else { return }
 
         Self.renderQueue.async { [weak self] in
+            guard isStillVisible() else { return }
             let format = UIGraphicsImageRendererFormat()
             format.scale = clampedScale
             format.opaque = true
@@ -461,7 +484,8 @@ final class SinglePageView: UIView {
             let image = renderer.image { ctx in
                 PageLayoutMetrics.drawPDFPage(page, in: CGRect(origin: .zero, size: targetSize), context: ctx.cgContext)
             }
-            cache.setObject(image, forKey: cacheKey)
+            let pixelBytes = Int(targetSize.width * clampedScale * targetSize.height * clampedScale * 4)
+            cache.setObject(image, forKey: cacheKey, cost: pixelBytes)
             DispatchQueue.main.async {
                 guard let self, self.renderGeneration == generation else { return }
                 self.pdfImageView.image = image

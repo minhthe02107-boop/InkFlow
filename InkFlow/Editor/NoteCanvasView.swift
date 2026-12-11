@@ -221,7 +221,8 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         }
         view.addSubview(snipOverlayView)
 
-        pdfPageCache.countLimit = 24
+        pdfPageCache.countLimit = 40
+        pdfPageCache.totalCostLimit = 110 * 1024 * 1024
 
         let pencilInteraction = UIPencilInteraction()
         pencilInteraction.delegate = self
@@ -461,22 +462,44 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
             height: totalSize.height * scrollView.zoomScale
         )
         centerContentIfNeeded()
-        renderVisiblePDFPages(forZoomScale: scrollView.zoomScale)
+        renderVisiblePDFPages(forZoomScale: scrollView.zoomScale, highQuality: true)
     }
 
-    private func renderVisiblePDFPages(forZoomScale zoomScale: CGFloat) {
-        guard currentPDFDocument != nil, let docKey = currentNoteId?.uuidString else { return }
-        let safeScale = max(0.2, zoomScale)
-        let visibleInCanvas = CGRect(
+    private func currentVisibleCanvasRect(paddingPages: CGFloat = 0.75) -> CGRect {
+        let safeScale = max(0.2, scrollView.zoomScale)
+        let pad = PageLayoutMetrics.defaultPageHeight * paddingPages
+        return CGRect(
             x: scrollView.contentOffset.x / safeScale,
-            y: (scrollView.contentOffset.y / safeScale) - PageLayoutMetrics.defaultPageHeight,
+            y: (scrollView.contentOffset.y / safeScale) - pad,
             width: scrollView.bounds.width / safeScale,
-            height: (scrollView.bounds.height / safeScale) + PageLayoutMetrics.defaultPageHeight * 2.0
+            height: (scrollView.bounds.height / safeScale) + pad * 2.0
         )
-        let targetRenderScale = min(3.0, max(1.5, zoomScale * UIScreen.main.scale))
+    }
+
+    private func renderVisiblePDFPages(forZoomScale zoomScale: CGFloat, highQuality: Bool) {
+        guard currentPDFDocument != nil, let docKey = currentNoteId?.uuidString else { return }
+        let visibleInCanvas = currentVisibleCanvasRect()
+        let baseScale = zoomScale * UIScreen.main.scale
+        let targetRenderScale = highQuality
+            ? min(2.5, max(1.5, baseScale))
+            : min(1.5, max(1.0, baseScale))
+
         for pageView in pageViews where pageView.pdfPage != nil {
-            if pageView.frame.intersects(visibleInCanvas) || pageViews.count <= 3 {
-                pageView.renderPDFIfNeeded(targetScale: targetRenderScale, cache: pdfPageCache, docKey: docKey)
+            let pageFrame = pageView.frame
+            if pageFrame.intersects(visibleInCanvas) || pageViews.count <= 3 {
+                pageView.renderPDFIfNeeded(
+                    targetScale: targetRenderScale,
+                    cache: pdfPageCache,
+                    docKey: docKey,
+                    isStillVisible: { [weak self] in
+                        var stillNear = true
+                        DispatchQueue.main.sync {
+                            guard let self else { stillNear = false; return }
+                            stillNear = pageFrame.intersects(self.currentVisibleCanvasRect(paddingPages: 1.2))
+                        }
+                        return stillNear
+                    }
+                )
             }
         }
     }
@@ -675,7 +698,17 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        renderVisiblePDFPages(forZoomScale: scrollView.zoomScale)
+        renderVisiblePDFPages(forZoomScale: scrollView.zoomScale, highQuality: false)
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        renderVisiblePDFPages(forZoomScale: scrollView.zoomScale, highQuality: true)
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            renderVisiblePDFPages(forZoomScale: scrollView.zoomScale, highQuality: true)
+        }
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -683,7 +716,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        renderVisiblePDFPages(forZoomScale: scale)
+        renderVisiblePDFPages(forZoomScale: scale, highQuality: true)
     }
 
     // MARK: - UIPencilInteractionDelegate (Apple Pencil 2 & Apple Pencil Pro)

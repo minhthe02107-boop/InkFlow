@@ -222,6 +222,7 @@ struct NoteEditorView: View {
                 }
                 .sheet(item: $capturedAIImage) { item in
                     AskAISheetView(capturedImage: item.image)
+                        .presentationDetents([.large])
                 }
                 .alert("Thông báo", isPresented: Binding(
                     get: { exportErrorMessage != nil || audioService.errorMessage != nil },
@@ -246,16 +247,16 @@ struct NoteEditorView: View {
         }
     }
 
-    // MARK: - Notability-style Top Bar & Center Floating Tool Pill
+    // MARK: - Note+ / Notability-style Top Bar & Floating Tool Dock
 
     private func notabilityTopBar(for note: NoteItem) -> some View {
         HStack(spacing: 10) {
             // Left controls
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Button(action: onClose) {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left")
-                            .font(.body.weight(.semibold))
+                            .font(.subheadline.weight(.semibold))
                         Text("Thư viện")
                             .font(.subheadline.weight(.medium))
                     }
@@ -270,7 +271,7 @@ struct NoteEditorView: View {
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                         .font(.body)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 32, height: 32)
                 }
                 .help("Xuất & chia sẻ PDF")
 
@@ -279,7 +280,7 @@ struct NoteEditorView: View {
                 } label: {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.body)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 32)
                 }
                 .disabled(!canvasController.canUndo)
 
@@ -288,17 +289,17 @@ struct NoteEditorView: View {
                 } label: {
                     Image(systemName: "arrow.uturn.forward")
                         .font(.body)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 32)
                 }
                 .disabled(!canvasController.canRedo)
             }
 
             Spacer(minLength: 4)
 
-            // Center Floating Apple Pencil Pro Pill Toolbar
+            // Center Floating Note+ / Notability Tool Dock
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    // Pen with active style icon + color ring
+                HStack(spacing: 3) {
+                    // Pen
                     toolPillButton(
                         icon: penStyle.systemImage,
                         isActive: toolMode == .pen,
@@ -382,14 +383,14 @@ struct NoteEditorView: View {
                         toolMode = .hand
                     }
 
-                    // Quick 1-Tap Ink Swatches & Stroke Sizes right on Pro Bar
+                    // Note+ / Notability Signature Preset Strip (Colors + 3 Stroke Weights)
                     if toolMode == .pen || toolMode == .highlighter {
                         Divider()
                             .frame(height: 20)
-                            .padding(.horizontal, 3)
+                            .padding(.horizontal, 4)
 
                         let quickColors = (toolMode == .pen)
-                            ? Array(SubjectPalette.inkColors.prefix(5))
+                            ? ["#1C1C1E", "#007AFF", "#FF3B30", "#34C759"]
                             : Array(SubjectPalette.highlighterColors.prefix(4))
 
                         HStack(spacing: 6) {
@@ -397,14 +398,14 @@ struct NoteEditorView: View {
                                 let isSelected = (toolMode == .pen) ? (penColorHex == hex) : (highlighterColorHex == hex)
                                 Circle()
                                     .fill(Color(hex: hex))
-                                    .frame(width: isSelected ? 22 : 18, height: isSelected ? 22 : 18)
+                                    .frame(width: isSelected ? 20 : 16, height: isSelected ? 20 : 16)
                                     .overlay {
                                         if isSelected {
                                             Circle()
                                                 .strokeBorder(Color.white, lineWidth: 2)
                                         }
                                     }
-                                    .shadow(color: .black.opacity(0.15), radius: 1, x: 0, y: 1)
+                                    .shadow(color: .black.opacity(0.14), radius: 1, x: 0, y: 1)
                                     .onTapGesture {
                                         if toolMode == .pen {
                                             penColorHex = hex
@@ -414,17 +415,17 @@ struct NoteEditorView: View {
                                     }
                             }
                         }
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, 3)
 
                         if toolMode == .pen {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 3) {
                                 ForEach([2.0, 4.0, 7.5], id: \.self) { size in
                                     let selected = abs(penWidth - CGFloat(size)) < 0.8
                                     Circle()
-                                        .fill(selected ? Color.accentColor : Color.secondary.opacity(0.45))
-                                        .frame(width: CGFloat(size) + 4, height: CGFloat(size) + 4)
-                                        .frame(width: 22, height: 22)
-                                        .background(selected ? Color.accentColor.opacity(0.15) : Color.clear)
+                                        .fill(selected ? Color.primary : Color.secondary.opacity(0.45))
+                                        .frame(width: CGFloat(size) + 3.5, height: CGFloat(size) + 3.5)
+                                        .frame(width: 21, height: 21)
+                                        .background(selected ? Color.accentColor.opacity(0.18) : Color.clear)
                                         .clipShape(Circle())
                                         .onTapGesture {
                                             penWidth = CGFloat(size)
@@ -436,9 +437,9 @@ struct NoteEditorView: View {
 
                     Divider()
                         .frame(height: 20)
-                        .padding(.horizontal, 3)
+                        .padding(.horizontal, 4)
 
-                    // Image Copy / Snip Pen
+                    // Bút chụp ảnh (Image Copy Pen)
                     toolPillButton(
                         icon: toolMode == .copyImage ? "xmark" : "crop",
                         isActive: toolMode == .copyImage,
@@ -446,9 +447,9 @@ struct NoteEditorView: View {
                     ) {
                         toolMode = (toolMode == .copyImage) ? .pen : .copyImage
                     }
-                    .help("Bút sao chép ảnh (khoanh vùng cắt & copy)")
+                    .help("Bút chụp ảnh (khoanh vùng cắt & copy)")
 
-                    // Snip & Ask AI
+                    // Bút AI (Pop up đăng nhập Gemini trực tiếp)
                     toolPillButton(
                         icon: toolMode == .snipAI ? "xmark" : "sparkles",
                         isActive: toolMode == .snipAI,
@@ -456,17 +457,17 @@ struct NoteEditorView: View {
                     ) {
                         toolMode = (toolMode == .snipAI) ? .pen : .snipAI
                     }
-                    .help("Khoanh vùng copy & hỏi AI")
+                    .help("Bút AI (khoanh vùng & đăng nhập Gemini)")
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(.ultraThinMaterial)
+                .background(Color(.secondarySystemGroupedBackground))
                 .clipShape(Capsule())
                 .overlay(
                     Capsule()
                         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                 )
-                .shadow(color: .black.opacity(0.10), radius: 8, x: 0, y: 3)
+                .shadow(color: .black.opacity(0.08), radius: 6, x: 0, y: 2)
             }
             .fixedSize(horizontal: true, vertical: false)
 
