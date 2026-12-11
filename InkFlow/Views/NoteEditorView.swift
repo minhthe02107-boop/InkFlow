@@ -25,6 +25,8 @@ struct NoteEditorView: View {
     @State private var penWidth: CGFloat = 3.5
     @State private var highlighterColorHex: String = "#FFE600"
     @State private var highlighterWidth: CGFloat = 20.0
+    @State private var favoritePens: [FavoritePenPreset] = FavoritePenPreset.defaults
+    @State private var showFavoritesStrip: Bool = true
     @State private var overlays: NoteOverlayData = NoteOverlayData()
 
     // Apple Pencil Pro Squeeze & Double-Tap UI
@@ -61,6 +63,10 @@ struct NoteEditorView: View {
                 VStack(spacing: 0) {
                     notabilityTopBar(for: note)
 
+                    if showFavoritesStrip {
+                        notabilityFavoritesBar
+                    }
+
                     if showAudioBar || audioService.isRecording || audioService.isPlaying {
                         audioControlBar(for: note)
                     }
@@ -87,11 +93,13 @@ struct NoteEditorView: View {
                                     highlighterColorHex: highlighterColorHex,
                                     highlighterWidth: highlighterWidth,
                                     overlays: overlays,
-                                    loadDrawing: { store.loadDrawing(for: note.id) },
+                                    loadPageDrawings: { frames in
+                                        store.loadPageDrawings(for: note.id, pageFrames: frames)
+                                    },
                                     loadImage: { filename in store.loadInsertedImage(filename: filename, for: note.id) },
                                     controller: canvasController,
-                                    onDrawingChanged: { updatedDrawing in
-                                        store.saveDrawing(updatedDrawing, for: note.id)
+                                    onPageDrawingChanged: { updatedDrawing, pageIndex in
+                                        store.savePageDrawing(updatedDrawing, pageIndex: pageIndex, for: note.id)
                                     },
                                     onOverlaysChanged: { updatedOverlays in
                                         overlays = updatedOverlays
@@ -296,36 +304,59 @@ struct NoteEditorView: View {
 
             Spacer(minLength: 4)
 
-            // Center Floating Note+ / Notability Tool Dock
+            // Center Floating Notability Tool Dock
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 3) {
-                    // Pen
-                    toolPillButton(
-                        icon: penStyle.systemImage,
-                        isActive: toolMode == .pen,
-                        activeTint: Color(hex: penColorHex == "#FFFFFF" ? "#007AFF" : penColorHex)
-                    ) {
+                HStack(spacing: 4) {
+                    // Pen with active color badge
+                    Button {
                         if toolMode == .pen {
                             showPenPopover = true
                         } else {
                             toolMode = .pen
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: penStyle.systemImage)
+                                .font(.system(size: 16, weight: .semibold))
+                            Circle()
+                                .fill(Color(hex: penColorHex))
+                                .frame(width: 9, height: 9)
+                                .overlay(Circle().strokeBorder(.white.opacity(0.8), lineWidth: 1))
+                        }
+                        .foregroundStyle(toolMode == .pen ? .white : .primary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .background(
+                            toolMode == .pen
+                                ? Color(hex: penColorHex == "#FFFFFF" ? "#007AFF" : penColorHex)
+                                : Color.clear
+                        )
+                        .clipShape(Capsule())
                     }
                     .popover(isPresented: $showPenPopover) {
                         penSettingsPopover
                     }
 
-                    // Highlighter
-                    toolPillButton(
-                        icon: "highlighter",
-                        isActive: toolMode == .highlighter,
-                        activeTint: Color(hex: highlighterColorHex)
-                    ) {
+                    // Highlighter with active color badge
+                    Button {
                         if toolMode == .highlighter {
                             showHighlighterPopover = true
                         } else {
                             toolMode = .highlighter
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "highlighter")
+                                .font(.system(size: 16, weight: .semibold))
+                            Circle()
+                                .fill(Color(hex: highlighterColorHex))
+                                .frame(width: 9, height: 9)
+                        }
+                        .foregroundStyle(toolMode == .highlighter ? .black : .primary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .background(toolMode == .highlighter ? Color(hex: highlighterColorHex) : Color.clear)
+                        .clipShape(Capsule())
                     }
                     .popover(isPresented: $showHighlighterPopover) {
                         highlighterSettingsPopover
@@ -383,83 +414,60 @@ struct NoteEditorView: View {
                         toolMode = .hand
                     }
 
-                    // Note+ / Notability Signature Preset Strip (Colors + 3 Stroke Weights)
-                    if toolMode == .pen || toolMode == .highlighter {
-                        Divider()
-                            .frame(height: 20)
-                            .padding(.horizontal, 4)
-
-                        let quickColors = (toolMode == .pen)
-                            ? ["#1C1C1E", "#007AFF", "#FF3B30", "#34C759"]
-                            : Array(SubjectPalette.highlighterColors.prefix(4))
-
-                        HStack(spacing: 6) {
-                            ForEach(quickColors, id: \.self) { hex in
-                                let isSelected = (toolMode == .pen) ? (penColorHex == hex) : (highlighterColorHex == hex)
-                                Circle()
-                                    .fill(Color(hex: hex))
-                                    .frame(width: isSelected ? 20 : 16, height: isSelected ? 20 : 16)
-                                    .overlay {
-                                        if isSelected {
-                                            Circle()
-                                                .strokeBorder(Color.white, lineWidth: 2)
-                                        }
-                                    }
-                                    .shadow(color: .black.opacity(0.14), radius: 1, x: 0, y: 1)
-                                    .onTapGesture {
-                                        if toolMode == .pen {
-                                            penColorHex = hex
-                                        } else {
-                                            highlighterColorHex = hex
-                                        }
-                                    }
-                            }
+                    // Toggle Notability Favorite Pens Bar
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showFavoritesStrip.toggle()
                         }
-                        .padding(.horizontal, 3)
-
-                        if toolMode == .pen {
-                            HStack(spacing: 3) {
-                                ForEach([2.0, 4.0, 7.5], id: \.self) { size in
-                                    let selected = abs(penWidth - CGFloat(size)) < 0.8
-                                    Circle()
-                                        .fill(selected ? Color.primary : Color.secondary.opacity(0.45))
-                                        .frame(width: CGFloat(size) + 3.5, height: CGFloat(size) + 3.5)
-                                        .frame(width: 21, height: 21)
-                                        .background(selected ? Color.accentColor.opacity(0.18) : Color.clear)
-                                        .clipShape(Circle())
-                                        .onTapGesture {
-                                            penWidth = CGFloat(size)
-                                        }
-                                }
-                            }
-                        }
+                    } label: {
+                        Image(systemName: showFavoritesStrip ? "star.fill" : "star")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(showFavoritesStrip ? .orange : .secondary)
+                            .frame(width: 30, height: 34)
                     }
+                    .help("Hiện / ẩn thanh bút yêu thích")
 
                     Divider()
                         .frame(height: 20)
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, 3)
 
                     // Bút chụp ảnh (Image Copy Pen)
-                    toolPillButton(
-                        icon: toolMode == .copyImage ? "xmark" : "crop",
-                        isActive: toolMode == .copyImage,
-                        activeTint: .blue
-                    ) {
+                    Button {
                         toolMode = (toolMode == .copyImage) ? .pen : .copyImage
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: toolMode == .copyImage ? "xmark" : "crop")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("Ảnh")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(toolMode == .copyImage ? .white : .blue)
+                        .padding(.horizontal, 9)
+                        .frame(height: 32)
+                        .background(toolMode == .copyImage ? Color.blue : Color.blue.opacity(0.12))
+                        .clipShape(Capsule())
                     }
                     .help("Bút chụp ảnh (khoanh vùng cắt & copy)")
 
                     // Bút AI (Pop up đăng nhập Gemini trực tiếp)
-                    toolPillButton(
-                        icon: toolMode == .snipAI ? "xmark" : "sparkles",
-                        isActive: toolMode == .snipAI,
-                        activeTint: .purple
-                    ) {
+                    Button {
                         toolMode = (toolMode == .snipAI) ? .pen : .snipAI
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: toolMode == .snipAI ? "xmark" : "sparkles")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("AI")
+                                .font(.caption.weight(.bold))
+                        }
+                        .foregroundStyle(toolMode == .snipAI ? .white : .purple)
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
+                        .background(toolMode == .snipAI ? Color.purple : Color.purple.opacity(0.14))
+                        .clipShape(Capsule())
                     }
                     .help("Bút AI (khoanh vùng & đăng nhập Gemini)")
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(Color(.secondarySystemGroupedBackground))
                 .clipShape(Capsule())
@@ -555,6 +563,116 @@ struct NoteEditorView: View {
                 .frame(width: 38, height: 34)
                 .background(isActive ? activeTint : Color.clear)
                 .clipShape(Capsule())
+        }
+    }
+
+    // MARK: - Notability Favorite Pens Bar
+
+    private var notabilityFavoritesBar: some View {
+        HStack(spacing: 10) {
+            Text("Bút nhanh")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(favoritePens) { preset in
+                        let isSelected = preset.isHighlighter
+                            ? (toolMode == .highlighter && highlighterColorHex == preset.colorHex)
+                            : (toolMode == .pen && penStyle == preset.style && penColorHex == preset.colorHex && abs(penWidth - CGFloat(preset.width)) < 0.4)
+
+                        Button {
+                            if preset.isHighlighter {
+                                highlighterColorHex = preset.colorHex
+                                highlighterWidth = CGFloat(preset.width)
+                                toolMode = .highlighter
+                            } else {
+                                penStyle = preset.style
+                                penColorHex = preset.colorHex
+                                penWidth = CGFloat(preset.width)
+                                toolMode = .pen
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: preset.isHighlighter ? "highlighter" : preset.style.systemImage)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Color(hex: preset.colorHex == "#FFFFFF" ? "#007AFF" : preset.colorHex))
+
+                                Circle()
+                                    .fill(Color(hex: preset.colorHex))
+                                    .frame(
+                                        width: preset.isHighlighter ? 12 : min(12, max(4, CGFloat(preset.width) + 2)),
+                                        height: preset.isHighlighter ? 12 : min(12, max(4, CGFloat(preset.width) + 2))
+                                    )
+                                    .overlay(
+                                        Circle().strokeBorder(preset.colorHex == "#FFFFFF" ? Color.gray : Color.clear, lineWidth: 0.8)
+                                    )
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(isSelected ? Color.accentColor.opacity(0.16) : Color(.secondarySystemFill))
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                favoritePens.removeAll { $0.id == preset.id }
+                            } label: {
+                                Label("Xóa khỏi Bút nhanh", systemImage: "trash")
+                            }
+                        }
+                    }
+
+                    // Add current pen/highlighter to Favorites
+                    Button {
+                        let newPreset = FavoritePenPreset(
+                            style: penStyle,
+                            colorHex: (toolMode == .highlighter) ? highlighterColorHex : penColorHex,
+                            width: Double((toolMode == .highlighter) ? highlighterWidth : penWidth),
+                            isHighlighter: (toolMode == .highlighter)
+                        )
+                        favoritePens.append(newPreset)
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.blue)
+                            .padding(.horizontal, 4)
+                    }
+                    .help("Lưu bút hiện tại vào thanh Bút nhanh")
+                }
+            }
+
+            Spacer()
+
+            // Quick 1-tap stroke weights for current pen
+            if toolMode == .pen {
+                HStack(spacing: 6) {
+                    ForEach([1.5, 3.0, 5.0, 8.0], id: \.self) { size in
+                        let selected = abs(penWidth - CGFloat(size)) < 0.7
+                        Button {
+                            penWidth = CGFloat(size)
+                        } label: {
+                            Circle()
+                                .fill(selected ? Color(hex: penColorHex == "#FFFFFF" ? "#007AFF" : penColorHex) : Color.secondary.opacity(0.45))
+                                .frame(width: CGFloat(size) + 4, height: CGFloat(size) + 4)
+                                .frame(width: 24, height: 24)
+                                .background(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(Color(.systemBackground).opacity(0.96))
+        .overlay(alignment: .bottom) {
+            Divider()
         }
     }
 
@@ -716,7 +834,7 @@ struct NoteEditorView: View {
 
     private var penSettingsPopover: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Cài đặt Bút Apple Pencil Pro")
+            Text("Kiểu bút & Nét (Notability)")
                 .font(.headline)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
@@ -739,6 +857,33 @@ struct NoteEditorView: View {
                 }
             }
 
+            Text("Độ dày nét")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 10) {
+                ForEach([1.5, 2.5, 4.0, 6.0, 8.5, 11.0], id: \.self) { size in
+                    let selected = abs(penWidth - CGFloat(size)) < 0.6
+                    Circle()
+                        .fill(Color(hex: penColorHex == "#FFFFFF" ? "#007AFF" : penColorHex))
+                        .frame(width: CGFloat(size) + 5, height: CGFloat(size) + 5)
+                        .frame(width: 34, height: 34)
+                        .background(selected ? Color.accentColor.opacity(0.18) : Color(.secondarySystemFill))
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle().strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 2)
+                        )
+                        .onTapGesture {
+                            penWidth = CGFloat(size)
+                            toolMode = .pen
+                        }
+                }
+            }
+
+            Text("Màu mực")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
             HStack(spacing: 10) {
                 ForEach(SubjectPalette.inkColors, id: \.self) { hex in
                     Circle()
@@ -759,21 +904,9 @@ struct NoteEditorView: View {
                         }
                 }
             }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Độ dày nét")
-                        .font(.subheadline)
-                    Spacer()
-                    Text(String(format: "%.1f pt", penWidth))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $penWidth, in: 1.0...12.0, step: 0.5)
-            }
         }
         .padding(16)
-        .frame(width: 300)
+        .frame(width: 310)
     }
 
     // MARK: - Apple Pencil Pro Squeeze Quick Palette
@@ -1227,12 +1360,14 @@ struct NoteEditorView: View {
     }
 
     private func exportPDF(for note: NoteItem) {
-        let drawing = canvasController.currentDrawing()
-        store.saveDrawing(drawing, for: note.id)
+        let drawings = canvasController.currentPageDrawings()
+        for (pageIndex, drawing) in drawings {
+            store.savePageDrawing(drawing, pageIndex: pageIndex, for: note.id, updateTimestamp: false)
+        }
         do {
             let url = try PDFExporter.exportNoteToPDF(
                 title: note.title,
-                drawing: drawing,
+                pageDrawings: drawings,
                 overlays: overlays,
                 template: note.template,
                 paperColor: note.paperColor,

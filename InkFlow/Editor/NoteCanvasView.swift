@@ -40,8 +40,8 @@ final class NoteCanvasController: ObservableObject {
         viewController?.visibleCenterPointInCanvas() ?? CGPoint(x: 160, y: 200)
     }
 
-    func currentDrawing() -> PKDrawing {
-        viewController?.canvasView.drawing ?? PKDrawing()
+    func currentPageDrawings() -> [Int: PKDrawing] {
+        viewController?.exportPageDrawings() ?? [:]
     }
 }
 
@@ -59,10 +59,10 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
     let highlighterColorHex: String
     let highlighterWidth: CGFloat
     let overlays: NoteOverlayData
-    let loadDrawing: () -> PKDrawing
+    let loadPageDrawings: ([CGRect]) -> [Int: PKDrawing]
     let loadImage: (String) -> UIImage?
     let controller: NoteCanvasController
-    let onDrawingChanged: (PKDrawing) -> Void
+    let onPageDrawingChanged: (PKDrawing, Int) -> Void
     let onOverlaysChanged: (NoteOverlayData) -> Void
     let onCanvasTappedForText: (CGPoint) -> Void
     let onImageCopied: (UIImage) -> Void
@@ -72,13 +72,14 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> NoteCanvasViewController {
         let vc = NoteCanvasViewController()
-        vc.onDrawingChanged = onDrawingChanged
+        vc.onPageDrawingChanged = onPageDrawingChanged
         vc.onOverlaysChanged = onOverlaysChanged
         vc.onCanvasTappedForText = onCanvasTappedForText
         vc.onImageCopied = onImageCopied
         vc.onRegionCaptured = onRegionCaptured
         vc.onPencilDoubleTap = onPencilDoubleTap
         vc.onPencilSqueeze = onPencilSqueeze
+        vc.loadPageDrawingsClosure = loadPageDrawings
         vc.loadImageClosure = loadImage
         vc.onUndoStateChanged = { [weak controller] canUndo, canRedo in
             Task { @MainActor in
@@ -100,21 +101,21 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
             penWidth: penWidth,
             highlighterColorHex: highlighterColorHex,
             highlighterWidth: highlighterWidth,
-            overlays: overlays,
-            loadDrawing: loadDrawing
+            overlays: overlays
         )
         return vc
     }
 
     func updateUIViewController(_ uiViewController: NoteCanvasViewController, context: Context) {
         controller.viewController = uiViewController
-        uiViewController.onDrawingChanged = onDrawingChanged
+        uiViewController.onPageDrawingChanged = onPageDrawingChanged
         uiViewController.onOverlaysChanged = onOverlaysChanged
         uiViewController.onCanvasTappedForText = onCanvasTappedForText
         uiViewController.onImageCopied = onImageCopied
         uiViewController.onRegionCaptured = onRegionCaptured
         uiViewController.onPencilDoubleTap = onPencilDoubleTap
         uiViewController.onPencilSqueeze = onPencilSqueeze
+        uiViewController.loadPageDrawingsClosure = loadPageDrawings
         uiViewController.loadImageClosure = loadImage
         uiViewController.configure(
             noteId: noteId,
@@ -129,8 +130,7 @@ struct NoteCanvasRepresentable: UIViewControllerRepresentable {
             penWidth: penWidth,
             highlighterColorHex: highlighterColorHex,
             highlighterWidth: highlighterWidth,
-            overlays: overlays,
-            loadDrawing: loadDrawing
+            overlays: overlays
         )
     }
 }
@@ -139,7 +139,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     private let scrollView = UIScrollView()
     private let containerView = UIView()
     private let pagesContainerView = UIView()
-    let canvasView = PKCanvasView()
+    private let canvasesContainerView = UIView()
     private let overlaysContainerView = UIView()
     private let toolPicker = PKToolPicker()
     private let snipOverlayView = SnipOverlayView()
@@ -154,12 +154,20 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     private var currentPDFDocument: PDFDocument?
     private var currentOverlays = NoteOverlayData()
     private var currentToolMode: EditorToolMode = .pen
+
     private var pageViews: [SinglePageView] = []
-    private var saveWorkItem: DispatchWorkItem?
+    private var pageCanvases: [PKCanvasView] = []
+    private var pageDrawings: [Int: PKDrawing] = [:]
+    private var pendingSaveWorkItems: [Int: DispatchWorkItem] = [:]
+
+    private var undoPageStack: [Int] = []
+    private var redoPageStack: [Int] = []
+    private var isApplyingProgrammaticChange = false
+    private var isUndoRedoInProgress = false
     private var hasPerformedInitialFit = false
     private var isSystemToolPickerShown = false
 
-    var onDrawingChanged: ((PKDrawing) -> Void)?
+    var onPageDrawingChanged: ((PKDrawing, Int) -> Void)?
     var onOverlaysChanged: ((NoteOverlayData) -> Void)?
     var onCanvasTappedForText: ((CGPoint) -> Void)?
     var onImageCopied: ((UIImage) -> Void)?
@@ -167,6 +175,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     var onPencilDoubleTap: (() -> Void)?
     var onPencilSqueeze: ((CGPoint) -> Void)?
     var onUndoStateChanged: ((Bool, Bool) -> Void)?
+    var loadPageDrawingsClosure: (([CGRect]) -> [Int: PKDrawing])?
     var loadImageClosure: ((String) -> UIImage?)?
 
     override func viewDidLoad() {
@@ -198,12 +207,8 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         pagesContainerView.isUserInteractionEnabled = false
         containerView.addSubview(pagesContainerView)
 
-        canvasView.delegate = self
-        canvasView.isScrollEnabled = false
-        canvasView.backgroundColor = .clear
-        canvasView.isOpaque = false
-        canvasView.drawingPolicy = .pencilOnly
-        containerView.addSubview(canvasView)
+        canvasesContainerView.backgroundColor = .clear
+        containerView.addSubview(canvasesContainerView)
 
         overlaysContainerView.backgroundColor = .clear
         containerView.addSubview(overlaysContainerView)
@@ -238,7 +243,9 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        toolPicker.addObserver(canvasView)
+        for canvas in pageCanvases {
+            toolPicker.addObserver(canvas)
+        }
         setSystemToolPickerVisible(isSystemToolPickerShown)
         if !hasPerformedInitialFit {
             hasPerformedInitialFit = true
@@ -249,7 +256,7 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        flushPendingSave()
+        flushAllPendingSaves()
     }
 
     override func viewDidLayoutSubviews() {
@@ -259,11 +266,13 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
 
     func setSystemToolPickerVisible(_ visible: Bool) {
         isSystemToolPickerShown = visible
-        toolPicker.setVisible(visible, forFirstResponder: canvasView)
-        if visible {
-            canvasView.becomeFirstResponder()
-        } else {
-            canvasView.resignFirstResponder()
+        if let activeCanvas = pageCanvases.first {
+            toolPicker.setVisible(visible, forFirstResponder: activeCanvas)
+            if visible {
+                activeCanvas.becomeFirstResponder()
+            } else {
+                activeCanvas.resignFirstResponder()
+            }
         }
     }
 
@@ -280,15 +289,16 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         penWidth: CGFloat,
         highlighterColorHex: String,
         highlighterWidth: CGFloat,
-        overlays: NoteOverlayData,
-        loadDrawing: () -> PKDrawing
+        overlays: NoteOverlayData
     ) {
         let isSwitchingNote = (currentNoteId != noteId)
         if isSwitchingNote {
-            flushPendingSave()
+            flushAllPendingSaves()
             currentNoteId = noteId
             hasPerformedInitialFit = false
             pdfPageCache.removeAllObjects()
+            undoPageStack.removeAll()
+            redoPageStack.removeAll()
         }
 
         let pdfChanged = (currentPDFURL != pdfURL) || isSwitchingNote
@@ -308,13 +318,8 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         currentPageCount = max(1, pageCount)
 
         if layoutNeedsRebuild {
-            rebuildPages()
-        }
-
-        if isSwitchingNote {
-            canvasView.drawing = loadDrawing()
-            canvasView.undoManager?.removeAllActions()
-            if view.window != nil {
+            rebuildPages(reloadDrawings: isSwitchingNote)
+            if isSwitchingNote, view.window != nil {
                 fitPageWidth(animated: false)
                 hasPerformedInitialFit = true
             }
@@ -373,42 +378,43 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         highlighterColorHex: String,
         highlighterWidth: CGFloat
     ) {
+        let activeTool: PKTool?
         let isDrawingTool: Bool
+
         switch toolMode {
         case .pen:
             isDrawingTool = true
-            if !isSystemToolPickerShown {
-                canvasView.tool = makePenTool(style: penStyle, color: UIColor(hex: penColorHex), width: penWidth)
-            }
+            activeTool = makePenTool(style: penStyle, color: UIColor(hex: penColorHex), width: penWidth)
         case .highlighter:
             isDrawingTool = true
-            if !isSystemToolPickerShown {
-                canvasView.tool = PKInkingTool(
-                    .marker,
-                    color: UIColor(hex: highlighterColorHex).withAlphaComponent(0.35),
-                    width: highlighterWidth
-                )
-            }
+            activeTool = PKInkingTool(
+                .marker,
+                color: UIColor(hex: highlighterColorHex).withAlphaComponent(0.35),
+                width: highlighterWidth
+            )
         case .eraserObject:
             isDrawingTool = true
-            if !isSystemToolPickerShown {
-                canvasView.tool = PKEraserTool(.vector)
-            }
+            activeTool = PKEraserTool(.vector)
         case .eraserPixel:
             isDrawingTool = true
-            if !isSystemToolPickerShown {
-                canvasView.tool = PKEraserTool(.bitmap)
-            }
+            activeTool = PKEraserTool(.bitmap)
         case .lasso:
             isDrawingTool = true
-            if !isSystemToolPickerShown {
-                canvasView.tool = PKLassoTool()
-            }
+            activeTool = PKLassoTool()
         case .hand, .text, .copyImage, .snipAI:
             isDrawingTool = false
+            activeTool = nil
         }
 
-        canvasView.isUserInteractionEnabled = isDrawingTool
+        canvasesContainerView.isUserInteractionEnabled = isDrawingTool
+        for canvas in pageCanvases {
+            canvas.isUserInteractionEnabled = isDrawingTool
+            canvas.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
+            if !isSystemToolPickerShown, let tool = activeTool {
+                canvas.tool = tool
+            }
+        }
+
         overlaysContainerView.isUserInteractionEnabled = (toolMode == .hand || toolMode == .text)
         textTapGesture?.isEnabled = (toolMode == .text)
 
@@ -418,29 +424,39 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
                 NSNumber(value: UITouch.TouchType.direct.rawValue),
                 NSNumber(value: UITouch.TouchType.pencil.rawValue)
             ]
+        } else if pencilOnly {
+            scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
+            scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         } else {
-            canvasView.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
-            if pencilOnly {
-                scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
-                scrollView.panGestureRecognizer.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
-            } else {
-                scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
-                scrollView.panGestureRecognizer.allowedTouchTypes = [
-                    NSNumber(value: UITouch.TouchType.direct.rawValue),
-                    NSNumber(value: UITouch.TouchType.pencil.rawValue)
-                ]
-            }
+            scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
+            scrollView.panGestureRecognizer.allowedTouchTypes = [
+                NSNumber(value: UITouch.TouchType.direct.rawValue),
+                NSNumber(value: UITouch.TouchType.pencil.rawValue)
+            ]
         }
     }
 
-    private func rebuildPages() {
+    private func rebuildPages(reloadDrawings: Bool) {
         let layout = PageLayoutMetrics.computePageFrames(
             pageCount: currentPageCount,
             pdfDocument: currentPDFDocument
         )
 
+        if reloadDrawings {
+            pageDrawings = loadPageDrawingsClosure?(layout.frames) ?? [:]
+        }
+
         pageViews.forEach { $0.removeFromSuperview() }
         pageViews.removeAll()
+
+        pageCanvases.forEach {
+            toolPicker.removeObserver($0)
+            $0.removeFromSuperview()
+        }
+        pageCanvases.removeAll()
+
+        isApplyingProgrammaticChange = true
+        defer { isApplyingProgrammaticChange = false }
 
         for (index, frame) in layout.frames.enumerated() {
             let pageView = SinglePageView(frame: frame)
@@ -450,12 +466,25 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
             pageView.pageNumber = index + 1
             pagesContainerView.addSubview(pageView)
             pageViews.append(pageView)
+
+            // Individual per-page PKCanvasView keeps PencilKit fast and flash-free even on 200+ page PDFs
+            let pageCanvas = PKCanvasView(frame: frame)
+            pageCanvas.tag = index
+            pageCanvas.delegate = self
+            pageCanvas.isScrollEnabled = false
+            pageCanvas.backgroundColor = .clear
+            pageCanvas.isOpaque = false
+            pageCanvas.drawing = pageDrawings[index] ?? PKDrawing()
+            pageCanvas.undoManager?.removeAllActions()
+            canvasesContainerView.addSubview(pageCanvas)
+            toolPicker.addObserver(pageCanvas)
+            pageCanvases.append(pageCanvas)
         }
 
         let totalSize = layout.totalSize
         containerView.frame = CGRect(origin: .zero, size: totalSize)
         pagesContainerView.frame = containerView.bounds
-        canvasView.frame = containerView.bounds
+        canvasesContainerView.frame = containerView.bounds
         overlaysContainerView.frame = containerView.bounds
         scrollView.contentSize = CGSize(
             width: totalSize.width * scrollView.zoomScale,
@@ -547,7 +576,6 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
 
     @objc private func handleTextPlacementTap(_ gesture: UITapGestureRecognizer) {
         let point = gesture.location(in: containerView)
-        // Avoid spawning a new box if tapping inside an existing overlay
         for subview in overlaysContainerView.subviews where subview.frame.contains(point) {
             return
         }
@@ -594,6 +622,10 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         )
     }
 
+    func exportPageDrawings() -> [Int: PKDrawing] {
+        pageDrawings
+    }
+
     private func captureRegion(fromOverlayRect overlayRect: CGRect) {
         let rawCanvasRect = containerView.convert(overlayRect, from: snipOverlayView)
         let clampedRect = rawCanvasRect.intersection(containerView.bounds)
@@ -636,8 +668,17 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
                 loadImage: { [weak self] name in self?.loadImageClosure?(name) }
             )
 
-            let inkImage = canvasView.drawing.image(from: clampedRect, scale: 2.0)
-            inkImage.draw(in: CGRect(origin: .zero, size: clampedRect.size))
+            // Composite per-page ink strokes intersecting the snipped rectangle
+            for (index, pageView) in pageViews.enumerated() {
+                let intersection = pageView.frame.intersection(clampedRect)
+                guard !intersection.isNull,
+                      let drawing = pageDrawings[index],
+                      !drawing.strokes.isEmpty else { continue }
+                let localRect = intersection.offsetBy(dx: -pageView.frame.minX, dy: -pageView.frame.minY)
+                let targetRect = intersection.offsetBy(dx: -clampedRect.minX, dy: -clampedRect.minY)
+                let inkImage = drawing.image(from: localRect, scale: 2.0)
+                inkImage.draw(in: targetRect)
+            }
         }
 
         UIPasteboard.general.image = image
@@ -648,47 +689,70 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Per-Page Undo / Redo & Persistence
 
     func performUndo() {
-        canvasView.undoManager?.undo()
+        guard let pageIndex = undoPageStack.popLast(),
+              pageIndex >= 0,
+              pageIndex < pageCanvases.count else { return }
+        let canvas = pageCanvases[pageIndex]
+        isUndoRedoInProgress = true
+        canvas.undoManager?.undo()
+        isUndoRedoInProgress = false
+        redoPageStack.append(pageIndex)
+        pageDrawings[pageIndex] = canvas.drawing
         notifyUndoState()
-        scheduleSave()
+        scheduleSave(forPage: pageIndex)
     }
 
     func performRedo() {
-        canvasView.undoManager?.redo()
+        guard let pageIndex = redoPageStack.popLast(),
+              pageIndex >= 0,
+              pageIndex < pageCanvases.count else { return }
+        let canvas = pageCanvases[pageIndex]
+        isUndoRedoInProgress = true
+        canvas.undoManager?.redo()
+        isUndoRedoInProgress = false
+        undoPageStack.append(pageIndex)
+        pageDrawings[pageIndex] = canvas.drawing
         notifyUndoState()
-        scheduleSave()
+        scheduleSave(forPage: pageIndex)
     }
 
     func clearDrawing() {
-        canvasView.drawing = PKDrawing()
+        isApplyingProgrammaticChange = true
+        for (index, canvas) in pageCanvases.enumerated() {
+            canvas.drawing = PKDrawing()
+            canvas.undoManager?.removeAllActions()
+            pageDrawings[index] = PKDrawing()
+            onPageDrawingChanged?(PKDrawing(), index)
+        }
+        isApplyingProgrammaticChange = false
+        undoPageStack.removeAll()
+        redoPageStack.removeAll()
         notifyUndoState()
-        scheduleSave()
     }
 
     private func notifyUndoState() {
-        let canUndo = canvasView.undoManager?.canUndo ?? false
-        let canRedo = canvasView.undoManager?.canRedo ?? false
-        onUndoStateChanged?(canUndo, canRedo)
+        onUndoStateChanged?(!undoPageStack.isEmpty, !redoPageStack.isEmpty)
     }
 
-    private func scheduleSave() {
-        saveWorkItem?.cancel()
-        let drawingSnapshot = canvasView.drawing
+    private func scheduleSave(forPage pageIndex: Int) {
+        pendingSaveWorkItems[pageIndex]?.cancel()
+        let drawingSnapshot = pageDrawings[pageIndex] ?? PKDrawing()
         let work = DispatchWorkItem { [weak self] in
-            self?.onDrawingChanged?(drawingSnapshot)
+            self?.onPageDrawingChanged?(drawingSnapshot, pageIndex)
         }
-        saveWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+        pendingSaveWorkItems[pageIndex] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
-    private func flushPendingSave() {
-        guard saveWorkItem != nil else { return }
-        saveWorkItem?.cancel()
-        saveWorkItem = nil
-        onDrawingChanged?(canvasView.drawing)
+    private func flushAllPendingSaves() {
+        for (pageIndex, workItem) in pendingSaveWorkItems {
+            workItem.cancel()
+            onPageDrawingChanged?(pageDrawings[pageIndex] ?? PKDrawing(), pageIndex)
+        }
+        pendingSaveWorkItems.removeAll()
     }
 
     // MARK: - UIScrollViewDelegate
@@ -739,8 +803,15 @@ final class NoteCanvasViewController: UIViewController, UIScrollViewDelegate, PK
     // MARK: - PKCanvasViewDelegate
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        guard !isApplyingProgrammaticChange else { return }
+        let pageIndex = canvasView.tag
+        pageDrawings[pageIndex] = canvasView.drawing
+        if !isUndoRedoInProgress {
+            undoPageStack.append(pageIndex)
+            redoPageStack.removeAll()
+        }
         notifyUndoState()
-        scheduleSave()
+        scheduleSave(forPage: pageIndex)
     }
 }
 

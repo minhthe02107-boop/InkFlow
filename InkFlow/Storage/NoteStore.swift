@@ -52,6 +52,14 @@ final class NoteStore: ObservableObject {
         noteDirectory(for: noteId).appendingPathComponent("drawing.data")
     }
 
+    func pageDrawingsDirectory(for noteId: UUID) -> URL {
+        noteDirectory(for: noteId).appendingPathComponent("pages", isDirectory: true)
+    }
+
+    func pageDrawingURL(for noteId: UUID, pageIndex: Int) -> URL {
+        pageDrawingsDirectory(for: noteId).appendingPathComponent("page_\(pageIndex).data")
+    }
+
     func pdfURL(for noteId: UUID) -> URL {
         noteDirectory(for: noteId).appendingPathComponent("source.pdf")
     }
@@ -283,7 +291,76 @@ final class NoteStore: ObservableObject {
         return byFolder.filter { $0.title.localizedCaseInsensitiveContains(query) }
     }
 
-    // MARK: - Drawing, Overlays, Images & Thumbnails
+    // MARK: - Per-Page PencilKit Drawing Persistence
+
+    func loadPageDrawings(for noteId: UUID, pageFrames: [CGRect]) -> [Int: PKDrawing] {
+        var result: [Int: PKDrawing] = [:]
+        let pagesDir = pageDrawingsDirectory(for: noteId)
+
+        if fileManager.fileExists(atPath: pagesDir.path) {
+            for index in 0..<pageFrames.count {
+                let url = pageDrawingURL(for: noteId, pageIndex: index)
+                if let data = try? Data(contentsOf: url),
+                   let drawing = try? PKDrawing(data: data),
+                   !drawing.strokes.isEmpty {
+                    result[index] = drawing
+                }
+            }
+        }
+
+        // Migrate legacy single-canvas drawing.data into per-page drawings if needed
+        let legacyURL = drawingURL(for: noteId)
+        if result.isEmpty,
+           fileManager.fileExists(atPath: legacyURL.path),
+           let data = try? Data(contentsOf: legacyURL),
+           let legacyDrawing = try? PKDrawing(data: data),
+           !legacyDrawing.strokes.isEmpty {
+            var buckets: [Int: [PKStroke]] = [:]
+            for stroke in legacyDrawing.strokes {
+                let bounds = stroke.renderBounds
+                let centerY = bounds.midY
+                if let pageIndex = pageFrames.firstIndex(where: { centerY >= $0.minY - 12 && centerY <= $0.maxY + 12 }) {
+                    let pageOrigin = pageFrames[pageIndex].origin
+                    let transform = CGAffineTransform(translationX: -pageOrigin.x, y: -pageOrigin.y)
+                    var shifted = stroke
+                    shifted.transform = stroke.transform.concatenating(transform)
+                    buckets[pageIndex, default: []].append(shifted)
+                }
+            }
+            for (pageIndex, strokes) in buckets {
+                let pageDrawing = PKDrawing(strokes: strokes)
+                result[pageIndex] = pageDrawing
+                savePageDrawing(pageDrawing, pageIndex: pageIndex, for: noteId, updateTimestamp: false)
+            }
+        }
+
+        return result
+    }
+
+    func savePageDrawing(
+        _ drawing: PKDrawing,
+        pageIndex: Int,
+        for noteId: UUID,
+        updateTimestamp: Bool = true
+    ) {
+        let dir = pageDrawingsDirectory(for: noteId)
+        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = pageDrawingURL(for: noteId, pageIndex: pageIndex)
+        if drawing.strokes.isEmpty {
+            try? fileManager.removeItem(at: url)
+        } else {
+            let data = drawing.dataRepresentation()
+            try? data.write(to: url, options: [.atomic])
+        }
+
+        if updateTimestamp, let index = notes.firstIndex(where: { $0.id == noteId }) {
+            notes[index].updatedAt = Date()
+            if pageIndex == 0 {
+                saveThumbnail(for: notes[index], firstPageDrawing: drawing)
+            }
+            saveMetadata()
+        }
+    }
 
     func loadDrawing(for noteId: UUID) -> PKDrawing {
         let url = drawingURL(for: noteId)
@@ -302,8 +379,7 @@ final class NoteStore: ObservableObject {
 
         if let index = notes.firstIndex(where: { $0.id == noteId }) {
             notes[index].updatedAt = Date()
-            let note = notes[index]
-            saveThumbnail(for: note, drawing: drawing)
+            saveThumbnail(for: notes[index], firstPageDrawing: drawing)
             saveMetadata()
         }
     }
@@ -361,10 +437,10 @@ final class NoteStore: ObservableObject {
         UIImage(contentsOfFile: thumbnailURL(for: noteId).path)
     }
 
-    private func saveThumbnail(for note: NoteItem, drawing: PKDrawing) {
-        let pageRect = CGRect(
-            x: PageLayoutMetrics.margin,
-            y: PageLayoutMetrics.margin,
+    private func saveThumbnail(for note: NoteItem, firstPageDrawing: PKDrawing) {
+        let localPageRect = CGRect(
+            x: 0,
+            y: 0,
             width: PageLayoutMetrics.pageWidth,
             height: PageLayoutMetrics.defaultPageHeight
         )
@@ -387,7 +463,7 @@ final class NoteStore: ObservableObject {
                     context: ctx.cgContext
                 )
             }
-            let inkImg = drawing.image(from: pageRect, scale: 0.5)
+            let inkImg = firstPageDrawing.image(from: localPageRect, scale: 0.5)
             inkImg.draw(in: rect)
         }
         if let pngData = image.pngData() {

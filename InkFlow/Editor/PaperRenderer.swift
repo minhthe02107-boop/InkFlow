@@ -506,7 +506,7 @@ final class SinglePageView: UIView {
 enum PDFExporter {
     static func exportNoteToPDF(
         title: String,
-        drawing: PKDrawing,
+        pageDrawings: [Int: PKDrawing],
         overlays: NoteOverlayData,
         template: PaperTemplate,
         paperColor: PaperColor,
@@ -546,8 +546,10 @@ enum PDFExporter {
                     loadImage: loadImage
                 )
 
-                let inkImage = drawing.image(from: canvasPageRect, scale: 2.0)
-                inkImage.draw(in: pdfPageBounds)
+                if let pageDrawing = pageDrawings[index], !pageDrawing.strokes.isEmpty {
+                    let inkImage = pageDrawing.image(from: pdfPageBounds, scale: 2.0)
+                    inkImage.draw(in: pdfPageBounds)
+                }
             }
         }
 

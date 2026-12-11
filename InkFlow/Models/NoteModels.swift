@@ -146,6 +146,36 @@ enum EditorToolMode: String, Equatable {
     case snipAI
 }
 
+struct FavoritePenPreset: Identifiable, Codable, Equatable {
+    var id: UUID
+    var style: PenStyle
+    var colorHex: String
+    var width: Double
+    var isHighlighter: Bool
+
+    init(
+        id: UUID = UUID(),
+        style: PenStyle = .ballpoint,
+        colorHex: String,
+        width: Double,
+        isHighlighter: Bool = false
+    ) {
+        self.id = id
+        self.style = style
+        self.colorHex = colorHex
+        self.width = width
+        self.isHighlighter = isHighlighter
+    }
+
+    static let defaults: [FavoritePenPreset] = [
+        FavoritePenPreset(style: .ballpoint, colorHex: "#1C1C1E", width: 2.5, isHighlighter: false),
+        FavoritePenPreset(style: .ballpoint, colorHex: "#007AFF", width: 3.0, isHighlighter: false),
+        FavoritePenPreset(style: .fountain, colorHex: "#FF3B30", width: 3.5, isHighlighter: false),
+        FavoritePenPreset(style: .ballpoint, colorHex: "#34C759", width: 3.0, isHighlighter: false),
+        FavoritePenPreset(style: .monoline, colorHex: "#FFE600", width: 20.0, isHighlighter: true)
+    ]
+}
+
 struct NoteTextBox: Identifiable, Codable, Equatable {
     var id: UUID
     var text: String
