@@ -235,8 +235,8 @@ struct SqueezeArcPaletteView: View {
         let centerY: CGFloat = 210 + arcCenterYOffset
         let r = arcRadius + radiusOffset
         return CGPoint(
-            x: centerX + r * cos(rad),
-            y: centerY + r * sin(rad)
+            x: centerX + r * CGFloat(Foundation.cos(rad)),
+            y: centerY + r * CGFloat(Foundation.sin(rad))
         )
     }
 
